@@ -1,0 +1,88 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">NewsStand.Template</field>
+  <field name="hidName" type="BinHex">15D7377F</field>
+  <field name="hidKey" type="BinHex">678A0F78</field>
+  <field name="vectorAutoNavDestinationLocalOffset" type="Vector3">-0.6,-1,-1</field>
+  <field name="bAutoNavUseTargetAngle" type="Boolean">False</field>
+  <field name="fAutoNavTargetAngle" type="Float">0</field>
+  <field name="vectorShopkeeperSpawnOffset" type="Vector3">0,0.5,-1</field>
+  <field name="text_archShopKeeper" type="String">{7740e76c-cf28-4921-8789-b8b59e8f5058}</field>
+  <field name="archShopKeeper" type="BinHex">8E581D3E</field>
+  <field name="text_archCashRegister" type="String">{ce34a51d-55a0-4429-a710-eb63ee750e9b}</field>
+  <field name="archCashRegister" type="BinHex">F0645CD6</field>
+  <field name="bIsShopBroadcastForbidden" type="Boolean">True</field>
+  <field name="fTalkingReactionProbability" type="Float">1</field>
+  <field name="fPanickingReactionProbability" type="Float">1</field>
+  <field name="fPressingAlarmReactionProbability" type="Float">1</field>
+  <field name="fileBeforeInteractionIdleMove" type="String">move\decisiontrees\civilians\shopkeeper\shopidle.move.xml</field>
+  <field name="bUseIdleActivityOutsideInteractionRange" type="Boolean">False</field>
+  <field name="fileBeforeInteractionActivityMove" type="String"></field>
+  <field name="fileBeforeInteractionActivityMove_BranchOut" type="String"></field>
+  <field name="fileGreetingMove" type="String">move\decisiontrees\civilians\shopkeeper\shopgreeting.move.xml</field>
+  <field name="fileGreetingMoveReputation" type="BinHex">00</field>
+  <field name="fileAfterInteractionIdleMove" type="String">move\decisiontrees\civilians\shopkeeper\shopmediaidle.move.xml</field>
+  <field name="fileAfterInteractionActivityMove" type="String">move\decisiontrees\civilians\shopkeeper\shopidle_comment.move.xml</field>
+  <field name="fileOutroWithTradeMove" type="String">move\decisiontrees\civilians\shopkeeper\shopexit_w-sale.move.xml</field>
+  <field name="fileOutroNoTradeMove" type="String">move\decisiontrees\civilians\shopkeeper\shopexit_no-sale.move.xml</field>
+  <field name="fileOutroGiveItemMove" type="BinHex">00</field>
+  <field name="fileHoldUpMove" type="String">move\decisiontrees\civilians\shopkeeper\shopinholdup.move.xml</field>
+  <field name="fileHoldUpMoveLoop" type="String">move\decisiontrees\civilians\shopkeeper\shopinholdup_loop.move.xml</field>
+  <field name="uiShopCashMin" type="Int64">400</field>
+  <field name="uiShopCashMax" type="Int64">800</field>
+  <field name="itemsReward" type="BinHex">E775B5D5</field>
+  <field name="bShopPlayerCanSellValuable" type="Boolean">False</field>
+  <field name="uiAlarmAddHeatAmount" type="Int64">5</field>
+  <field name="selFelonyType" type="Enum">0</field>
+  <field name="fHoldUpDistanceBeforeGoingToPanic" type="Float">3</field>
+  <field name="bAvailableInMP" type="Boolean">False</field>
+  <field name="sndStealSound" type="BinHex">6DB10100</field>
+  <field name="text_sPlayerGreetingsTrigger" type="String">shop_greet</field>
+  <field name="sPlayerGreetingsTrigger" type="BinHex">094DEEEA</field>
+  <object name="locstridInteractionText">
+    <field name="LocalizationId" type="Int64">13907</field>
+  </object>
+  <object name="locstridStealText">
+    <field name="LocalizationId" type="Int64">14061</field>
+  </object>
+  <object name="ShopkeeperAnimations">
+    <field name="fileReactionLookAtMediaBroadcastStart" type="String">move\decisiontrees\civilians\shopkeeper\shoplookingbroadcast.move.xml</field>
+    <field name="fileReactionDoNotRecognizeEnd" type="String">move\decisiontrees\civilians\shopkeeper\shoptalking.move.xml</field>
+    <field name="fileReactionPanick" type="String">move\decisiontrees\civilians\shopkeeper\shoppanicking.move.xml</field>
+    <field name="fileReactionPressAlarm" type="String"></field>
+  </object>
+  <object name="ShopCameras">
+    <field name="text_fileInsideShopMenu" type="String">animations\shopkeeper\newsstand_idle_cam.animtrackcol.rml</field>
+    <field name="fileInsideShopMenu" type="BinHex">95C5B750</field>
+    <field name="text_fileFugitiveMediaBroadcastInProgress" type="String">animations\shopkeeper\legal_shop_broadcast_cam.animtrackcol.rml</field>
+    <field name="fileFugitiveMediaBroadcastInProgress" type="BinHex">BF3FC44D</field>
+    <field name="text_fileConsumingAdrenalineCameraAnimation" type="String">animations\shopkeeper\newsstand_drink_cam.animtrackcol.rml</field>
+    <field name="fileConsumingAdrenalineCameraAnimation" type="BinHex">6DE9F41E</field>
+    <field name="sConsumingAdrenalinePlayerAnimationAnchorId" type="String">cashregister_01</field>
+    <field name="fileConsumingAdrenalinePlayerAnimation" type="String">move\decisiontrees\customactions\drvr_consume_adrenalineboost.move.xml</field>
+  </object>
+  <object name="ShopMenu">
+    <field name="selShopType" type="Enum">1</field>
+    <field name="reputationeffectsReputationEffect" type="BinHex">FF</field>
+    <field name="sShopTextureName" type="String">MISC_NewsStand</field>
+    <field name="selShopTutorialType" type="Enum">0</field>
+    <object name="locstridShopName">
+      <field name="LocalizationId" type="Int64">184093</field>
+    </object>
+    <object name="locstridShopDescription">
+      <field name="LocalizationId" type="Int64">184094</field>
+    </object>
+  </object>
+  <object name="Shopkeeper">
+    <field name="selShopkeeperReactionIndex" type="Enum">5</field>
+  </object>
+  <object name="InventoryItems">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F63EF61A</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

@@ -1,0 +1,70 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Weapon.AssaultRifles.AK47.dlc01__withLight</field>
+  <field name="hidName" type="BinHex">627B0F74</field>
+  <field name="hidKey" type="BinHex">C2070206</field>
+  <field name="text_itemdescriptorItemDescriptor" type="String">ItemDescriptorWeapon</field>
+  <field name="itemdescriptorItemDescriptor" type="BinHex">FA96138A</field>
+  <field name="itemsBaseItem" type="BinHex">FF</field>
+  <object name="ItemDescriptor">
+    <field name="SpecificItemFor" type="BinHex">FFFFFFFF</field>
+    <field name="uPower" type="Int64">3</field>
+    <field name="fRange" type="Float">0</field>
+    <field name="fAccuracy" type="Float">0</field>
+    <field name="weaponWeaponParam" type="BinHex">25884E1D</field>
+    <field name="itemsBulletItem" type="BinHex">FF</field>
+    <object name="GenericProperties">
+      <field name="selEquippableType" type="Enum">1</field>
+      <field name="uiItemMaxNbToOwn" type="Int64">1</field>
+      <field name="uiItemNbToAdd" type="Int64">1</field>
+      <field name="hackingparametersHackingConfigOverride" type="BinHex">FF</field>
+      <field name="selQualityLevelType" type="Enum">0</field>
+      <field name="accessidAccessIdToGiveItem" type="BinHex">FF</field>
+      <field name="bAutoGiveItemFromAccessId" type="Boolean">True</field>
+      <object name="ItemAvailability">
+        <field name="selRulesOperator" type="Enum">3</field>
+        <object name="AvailabilityRules">
+          <object name="AvailabilityRule">
+            <field name="availabilityruleRuleType" type="BinHex">FFFFFFFF</field>
+          </object>
+        </object>
+      </object>
+      <object name="locstridItemNameId">
+        <field name="LocalizationId" type="Int64">14298</field>
+      </object>
+      <object name="locstridItemDescriptionId">
+        <field name="LocalizationId" type="Int64">14299</field>
+      </object>
+      <object name="locstridItemLongDescriptionId">
+        <field name="LocalizationId" type="Int64">14300</field>
+      </object>
+    </object>
+    <object name="RewardProperties">
+      <field name="selLootingFeedbackType" type="Enum">3</field>
+      <field name="sItemTextureName" type="String">AssaultRifle</field>
+      <field name="bIsItemInterest" type="Boolean">False</field>
+      <object name="locstridTitleRewardMessage" />
+      <object name="locstridDescriptionRewardMessage">
+        <field name="LocalizationId" type="Int64">13952</field>
+      </object>
+    </object>
+    <object name="ShopProperties">
+      <field name="uiItemPrice" type="Int32">7500</field>
+      <field name="itemcategoryItemCategory" type="BinHex">2B9E0320</field>
+      <field name="accessidAccessIdToLockItemInShop" type="BinHex">FF</field>
+      <field name="bAllowTrade" type="Boolean">False</field>
+      <field name="bPromotionalItem" type="Boolean">False</field>
+    </object>
+    <object name="AssetsProperties">
+      <field name="sItemIconTextureName" type="String">wpn_AK47</field>
+      <field name="sItemDescriptionTextureName" type="String">default</field>
+      <field name="text_archItemArchetype" type="String">{c1232fcc-5e95-42ca-a6ea-15a958e7fc83}</field>
+      <field name="archItemArchetype" type="BinHex">7EBD81AF</field>
+      <field name="tiledbobjectPDATileDbObject" type="BinHex">9695B1EF</field>
+    </object>
+    <object name="ProgressionProperties">
+      <object name="ProgressionNodeRequirements" />
+    </object>
+  </object>
+</object>

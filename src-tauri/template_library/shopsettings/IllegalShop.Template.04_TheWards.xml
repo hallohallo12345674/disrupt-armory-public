@@ -1,0 +1,107 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">IllegalShop.Template.04_TheWards</field>
+  <field name="hidName" type="BinHex">05BC4E0E</field>
+  <field name="hidKey" type="BinHex">05BC4E0E</field>
+  <field name="vectorAutoNavDestinationLocalOffset" type="Vector3">-0.66,-1,0</field>
+  <field name="bAutoNavUseTargetAngle" type="Boolean">True</field>
+  <field name="fAutoNavTargetAngle" type="Float">30</field>
+  <field name="vectorShopkeeperSpawnOffset" type="Vector3">0,0.5,-1</field>
+  <field name="text_archShopKeeper" type="String">{3ddb4a18-9eac-4f3b-9d0d-cda4d19bb2e7}</field>
+  <field name="archShopKeeper" type="BinHex">261B5657</field>
+  <field name="archCashRegister" type="BinHex">FFFFFFFF</field>
+  <field name="bIsShopBroadcastForbidden" type="Boolean">True</field>
+  <field name="fTalkingReactionProbability" type="Float">1</field>
+  <field name="fPanickingReactionProbability" type="Float">1</field>
+  <field name="fPressingAlarmReactionProbability" type="Float">1</field>
+  <field name="fileBeforeInteractionIdleMove" type="String">move\decisiontrees\civilians\shopkeeper\drvr_illegalgunshop_idle.move.xml</field>
+  <field name="bUseIdleActivityOutsideInteractionRange" type="Boolean">False</field>
+  <field name="fileBeforeInteractionActivityMove" type="String"></field>
+  <field name="fileBeforeInteractionActivityMove_BranchOut" type="String"></field>
+  <field name="fileGreetingMove" type="String">move\decisiontrees\civilians\shopkeeper\drvr_illegalgunshop-greeting_idle.move.xml</field>
+  <field name="fileGreetingMoveReputation" type="BinHex">00</field>
+  <field name="fileAfterInteractionIdleMove" type="String">move\decisiontrees\civilians\shopkeeper\drvr_illegalgunshop_idle.move.xml</field>
+  <field name="fileAfterInteractionActivityMove" type="String">move\decisiontrees\civilians\shopkeeper\drvr_illegalgunshop-checkup_idle.move.xml</field>
+  <field name="fileOutroWithTradeMove" type="String">move\decisiontrees\civilians\shopkeeper\drvr_illegalgunshop-closessale_close.move.xml</field>
+  <field name="fileOutroNoTradeMove" type="String">move\decisiontrees\civilians\shopkeeper\drvr_illegalgunshop-nosale_close.move.xml</field>
+  <field name="fileOutroGiveItemMove" type="BinHex">00</field>
+  <field name="fileHoldUpMove" type="String"></field>
+  <field name="fileHoldUpMoveLoop" type="String"></field>
+  <field name="uiShopCashMin" type="Int64">800</field>
+  <field name="uiShopCashMax" type="Int64">1200</field>
+  <field name="itemsReward" type="BinHex">E775B5D5</field>
+  <field name="bShopPlayerCanSellValuable" type="Boolean">False</field>
+  <field name="uiAlarmAddHeatAmount" type="Int64">5</field>
+  <field name="selFelonyType" type="Enum">0</field>
+  <field name="fHoldUpDistanceBeforeGoingToPanic" type="Float">3</field>
+  <field name="bAvailableInMP" type="Boolean">False</field>
+  <field name="sndStealSound" type="BinHex">6DB10100</field>
+  <field name="text_sPlayerGreetingsTrigger" type="String">shop_greetillegal</field>
+  <field name="sPlayerGreetingsTrigger" type="BinHex">A7AA4CD1</field>
+  <object name="locstridInteractionText">
+    <field name="LocalizationId" type="Int64">13907</field>
+  </object>
+  <object name="locstridStealText">
+    <field name="LocalizationId" type="Int64">14061</field>
+  </object>
+  <object name="ShopkeeperAnimations">
+    <field name="fileReactionLookAtMediaBroadcastStart" type="String"></field>
+    <field name="fileReactionDoNotRecognizeEnd" type="String"></field>
+    <field name="fileReactionPanick" type="String"></field>
+    <field name="fileReactionPressAlarm" type="String"></field>
+  </object>
+  <object name="ShopCameras">
+    <field name="text_fileInsideShopMenu" type="String">animations\shopkeeper\illegalshop\illegal_shop_idle_cam.animtrackcol.rml</field>
+    <field name="fileInsideShopMenu" type="BinHex">E93C9CA1</field>
+    <field name="text_fileFugitiveMediaBroadcastInProgress" type="String">animations\shopkeeper\camerashop_media.animtrackcol.rml</field>
+    <field name="fileFugitiveMediaBroadcastInProgress" type="BinHex">D99BECC7</field>
+    <field name="fileConsumingAdrenalineCameraAnimation" type="BinHex">FFFFFFFF</field>
+    <field name="sConsumingAdrenalinePlayerAnimationAnchorId" type="String"></field>
+    <field name="fileConsumingAdrenalinePlayerAnimation" type="String"></field>
+  </object>
+  <object name="ShopMenu">
+    <field name="selShopType" type="Enum">3</field>
+    <field name="reputationeffectsReputationEffect" type="BinHex">1314FC88</field>
+    <field name="sShopTextureName" type="String">WPN_Illegal</field>
+    <field name="selShopTutorialType" type="Enum">0</field>
+    <object name="locstridShopName">
+      <field name="LocalizationId" type="Int64">184091</field>
+    </object>
+    <object name="locstridShopDescription">
+      <field name="LocalizationId" type="Int64">184092</field>
+    </object>
+  </object>
+  <object name="Shopkeeper">
+    <field name="selShopkeeperReactionIndex" type="Enum">6</field>
+  </object>
+  <object name="InventoryItems">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">C5AF2DD3</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F537ABD9</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">801712B2</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">93C551A9</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FA94CA97</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">26DE8B98</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">1A31B635</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">E0680046</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

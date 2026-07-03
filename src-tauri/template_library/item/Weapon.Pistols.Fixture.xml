@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="text_hidName" type="String">Weapon.Pistols.Fixture</field>
+  <field name="hidName" type="BinHex">00000000</field>
+  <field name="hidKey" type="BinHex">00000000</field>
+</object>

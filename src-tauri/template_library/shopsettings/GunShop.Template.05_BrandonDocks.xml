@@ -1,0 +1,224 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">GunShop.Template.05_BrandonDocks</field>
+  <field name="hidName" type="BinHex">1421519F</field>
+  <field name="hidKey" type="BinHex">1421519F</field>
+  <field name="vectorAutoNavDestinationLocalOffset" type="Vector3">-0.6,-1,-1</field>
+  <field name="bAutoNavUseTargetAngle" type="Boolean">False</field>
+  <field name="fAutoNavTargetAngle" type="Float">0</field>
+  <field name="vectorShopkeeperSpawnOffset" type="Vector3">0,0.5,-1</field>
+  <field name="text_archShopKeeper" type="String">{fc3c75cc-6dd4-41bc-9776-bbe81e7b6c2e}</field>
+  <field name="archShopKeeper" type="BinHex">EFEE432E</field>
+  <field name="text_archCashRegister" type="String">{ce34a51d-55a0-4429-a710-eb63ee750e9b}</field>
+  <field name="archCashRegister" type="BinHex">F0645CD6</field>
+  <field name="bIsShopBroadcastForbidden" type="Boolean">False</field>
+  <field name="fTalkingReactionProbability" type="Float">0.1</field>
+  <field name="fPanickingReactionProbability" type="Float">0.35</field>
+  <field name="fPressingAlarmReactionProbability" type="Float">1</field>
+  <field name="fileBeforeInteractionIdleMove" type="String">move\decisiontrees\civilians\shopkeeper\shopidle.move.xml</field>
+  <field name="bUseIdleActivityOutsideInteractionRange" type="Boolean">True</field>
+  <field name="fileBeforeInteractionActivityMove" type="String">move\decisiontrees\civilians\shopkeeper\shopintrogunshopkeeper.move.xml</field>
+  <field name="fileBeforeInteractionActivityMove_BranchOut" type="String">move\decisiontrees\civilians\shopkeeper\shopintrooutgunshopkeeper.move.xml</field>
+  <field name="fileGreetingMove" type="String">move\decisiontrees\civilians\shopkeeper\shopgreeting.move.xml</field>
+  <field name="fileGreetingMoveReputation" type="BinHex">00</field>
+  <field name="fileAfterInteractionIdleMove" type="String">move\decisiontrees\civilians\shopkeeper\shopmediaidle.move.xml</field>
+  <field name="fileAfterInteractionActivityMove" type="String">move\decisiontrees\civilians\shopkeeper\shopidle_comment.move.xml</field>
+  <field name="fileOutroWithTradeMove" type="String">move\decisiontrees\civilians\shopkeeper\shopexit_w-sale.move.xml</field>
+  <field name="fileOutroNoTradeMove" type="String">move\decisiontrees\civilians\shopkeeper\shopexit_no-sale.move.xml</field>
+  <field name="fileOutroGiveItemMove" type="BinHex">00</field>
+  <field name="fileHoldUpMove" type="String">move\decisiontrees\civilians\shopkeeper\shopinholdup.move.xml</field>
+  <field name="fileHoldUpMoveLoop" type="String">move\decisiontrees\civilians\shopkeeper\shopinholdup_loop.move.xml</field>
+  <field name="uiShopCashMin" type="Int64">800</field>
+  <field name="uiShopCashMax" type="Int64">1200</field>
+  <field name="itemsReward" type="BinHex">E775B5D5</field>
+  <field name="bShopPlayerCanSellValuable" type="Boolean">False</field>
+  <field name="uiAlarmAddHeatAmount" type="Int64">26</field>
+  <field name="selFelonyType" type="Enum">0</field>
+  <field name="fHoldUpDistanceBeforeGoingToPanic" type="Float">3</field>
+  <field name="bAvailableInMP" type="Boolean">False</field>
+  <field name="sndStealSound" type="BinHex">6DB10100</field>
+  <field name="sPlayerGreetingsTrigger" type="BinHex">FFFFFFFF</field>
+  <object name="locstridInteractionText">
+    <field name="LocalizationId" type="Int64">13907</field>
+  </object>
+  <object name="locstridStealText">
+    <field name="LocalizationId" type="Int64">14061</field>
+  </object>
+  <object name="ShopkeeperAnimations">
+    <field name="fileReactionLookAtMediaBroadcastStart" type="String">move\decisiontrees\civilians\shopkeeper\shoplookingbroadcast.move.xml</field>
+    <field name="fileReactionDoNotRecognizeEnd" type="String">move\decisiontrees\civilians\shopkeeper\shoptalking.move.xml</field>
+    <field name="fileReactionPanick" type="String">move\decisiontrees\civilians\shopkeeper\shoppanicking.move.xml</field>
+    <field name="fileReactionPressAlarm" type="String">move\decisiontrees\civilians\shopkeeper\shoppressingalarm.move.xml</field>
+  </object>
+  <object name="ShopCameras">
+    <field name="text_fileInsideShopMenu" type="String">animations\shopkeeper\legal_shop_idle_cam.animtrackcol.rml</field>
+    <field name="fileInsideShopMenu" type="BinHex">5827DADF</field>
+    <field name="text_fileFugitiveMediaBroadcastInProgress" type="String">animations\shopkeeper\legal_shop_broadcast_cam.animtrackcol.rml</field>
+    <field name="fileFugitiveMediaBroadcastInProgress" type="BinHex">BF3FC44D</field>
+    <field name="fileConsumingAdrenalineCameraAnimation" type="BinHex">FFFFFFFF</field>
+    <field name="sConsumingAdrenalinePlayerAnimationAnchorId" type="String"></field>
+    <field name="fileConsumingAdrenalinePlayerAnimation" type="String"></field>
+  </object>
+  <object name="ShopMenu">
+    <field name="selShopType" type="Enum">3</field>
+    <field name="reputationeffectsReputationEffect" type="BinHex">57FD314C</field>
+    <field name="sShopTextureName" type="String">WPN_TenOne</field>
+    <field name="selShopTutorialType" type="Enum">1</field>
+    <object name="locstridShopName">
+      <field name="LocalizationId" type="Int64">177111</field>
+    </object>
+    <object name="locstridShopDescription">
+      <field name="LocalizationId" type="Int64">177112</field>
+    </object>
+  </object>
+  <object name="Shopkeeper">
+    <field name="selShopkeeperReactionIndex" type="Enum">1</field>
+  </object>
+  <object name="InventoryItems">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">5D699383</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FD6BBD25</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">1DC7B849</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">7D06F6BF</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">9DC52D90</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">926EE2B2</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">4EE04387</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FA6F6934</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">32DA45B6</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">29138E4E</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">D4E5BF29</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">9DACD5B7</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">C76EAD44</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">20CDE6F4</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">E9BDF22D</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">8C0A3EA2</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F34C77D1</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">77882BF9</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">BA11D268</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">7CDAB98D</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">B74C1590</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">3DD760F4</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">5DEB57B6</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">169BD6FD</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">6E2F8205</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">45CC746E</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">AEA95E03</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">AF68095E</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">772840DF</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">89B02E85</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">DB0020BB</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">41BD44C6</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">0D2C564A</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">1A20AF2A</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">281C149A</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">25B65319</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">BDD23358</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">DBBF5CEA</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">12F78880</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">6415C0A6</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">77B00996</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">10F62493</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">1BE75564</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">A274AE8B</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">E4A37912</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">AB44ED98</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">65814243</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

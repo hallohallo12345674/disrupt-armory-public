@@ -1,0 +1,15 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Consumables.dlc01_ToyCar</field>
+  <field name="hidName" type="BinHex">0FF48582</field>
+  <field name="hidKey" type="BinHex">0FF48582</field>
+  <object name="Items">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">0645F77C</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

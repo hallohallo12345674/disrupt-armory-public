@@ -1,0 +1,36 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Consumables.Consumables</field>
+  <field name="hidName" type="BinHex">1C3670D8</field>
+  <field name="hidKey" type="BinHex">1C3670D8</field>
+  <object name="Items">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">C5AF2DD3</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F537ABD9</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">93C551A9</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">801712B2</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">1A31B635</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">26DE8B98</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">E0680046</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FA94CA97</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

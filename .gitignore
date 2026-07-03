@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+.vite/
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Release artifacts
+*.exe
+*.msi
+*.nsis.zip
+
+# Local app/user data
+app_settings.json
+.env
+.env.*
+
+# Local game files / private references
+weapon/
+items/
+windy_city_depload.dat.converted.xml
+Packed/
+Game files/
+
+# Internal development notes
+AGENTS.md
+PROJECT_STATUS.md
+CHANGELOG_DEV.md
+CHANGELOG_DEV*.md
+internal-docs/
+agent-notes/
+planning/
+docs/
+
+# Backups / temp files
+*.bak
+*.backup
+*.tmp
+*.orig
+*.rej
+
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+Desktop.ini

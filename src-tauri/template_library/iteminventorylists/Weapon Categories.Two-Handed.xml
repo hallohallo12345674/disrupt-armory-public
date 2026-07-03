@@ -1,0 +1,60 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Weapon Categories.Two-Handed</field>
+  <field name="hidName" type="BinHex">068DD7EC</field>
+  <field name="hidKey" type="BinHex">068DD7EC</field>
+  <object name="Items">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">5D699383</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FD6BBD25</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">77B00996</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">1DC7B849</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">7D06F6BF</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">9DC52D90</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">10F62493</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">926EE2B2</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">ECB31A6D</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F4BAAD35</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">169BD6FD</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">6E2F8205</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">E4A37912</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">BDD23358</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">65814243</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">52193AC6</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

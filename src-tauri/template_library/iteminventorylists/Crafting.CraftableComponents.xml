@@ -1,0 +1,27 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Crafting.CraftableComponents</field>
+  <field name="hidName" type="BinHex">47287E6D</field>
+  <field name="hidKey" type="BinHex">F8432F02</field>
+  <object name="Items">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">7B1BD9FF</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">DBFF40B9</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">9DA81B43</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F869AAF3</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">F9D52228</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

@@ -1,0 +1,36 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Weapon Categories.Special</field>
+  <field name="hidName" type="BinHex">FBAEC94D</field>
+  <field name="hidKey" type="BinHex">FBAEC94D</field>
+  <object name="Items">
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">AEA95E03</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">45CC746E</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">AF68095E</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">772840DF</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">A274AE8B</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">6F362594</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">89B02E85</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">DB0020BB</field>
+    </object>
+    <object name="Item">
+      <field name="itemsItem" type="BinHex">FF</field>
+    </object>
+  </object>
+</object>

@@ -1,0 +1,77 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<object name="libobj">
+  <field name="hidSingleObject" type="Boolean">False</field>
+  <field name="text_hidName" type="String">Weapon.Pistols.M8M.ULC_Cyberpunk</field>
+  <field name="hidName" type="BinHex">76A73973</field>
+  <field name="hidKey" type="BinHex">DBBF5CEA</field>
+  <field name="text_itemdescriptorItemDescriptor" type="String">ItemDescriptorWeapon</field>
+  <field name="itemdescriptorItemDescriptor" type="BinHex">FA96138A</field>
+  <field name="itemsBaseItem" type="BinHex">FF</field>
+  <object name="ItemDescriptor">
+    <field name="SpecificItemFor" type="BinHex">FFFFFFFF</field>
+    <field name="uPower" type="Int64">5</field>
+    <field name="fRange" type="Float">0</field>
+    <field name="fAccuracy" type="Float">0</field>
+    <field name="weaponWeaponParam" type="BinHex">21AED542</field>
+    <field name="itemsBulletItem" type="BinHex">FF</field>
+    <object name="GenericProperties">
+      <field name="selEquippableType" type="Enum">0</field>
+      <field name="uiItemMaxNbToOwn" type="Int64">1</field>
+      <field name="uiItemNbToAdd" type="Int64">1</field>
+      <field name="hackingparametersHackingConfigOverride" type="BinHex">FF</field>
+      <field name="selQualityLevelType" type="Enum">0</field>
+      <field name="accessidAccessIdToGiveItem" type="BinHex">B12392D6</field>
+      <field name="bAutoGiveItemFromAccessId" type="Boolean">True</field>
+      <object name="ItemAvailability">
+        <field name="selRulesOperator" type="Enum">1</field>
+        <object name="AvailabilityRules">
+          <object name="AvailabilityRule">
+            <field name="text_availabilityruleRuleType" type="String">CAccessIdAvailablityRule</field>
+            <field name="availabilityruleRuleType" type="BinHex">BB90A426</field>
+            <object name="RuleParameters">
+              <field name="accessidAccessId" type="BinHex">13A15801</field>
+            </object>
+          </object>
+          <object name="AvailabilityRule">
+            <field name="availabilityruleRuleType" type="BinHex">FFFFFFFF</field>
+          </object>
+        </object>
+      </object>
+      <object name="locstridItemNameId">
+        <field name="LocalizationId" type="Int64">185933</field>
+      </object>
+      <object name="locstridItemDescriptionId">
+        <field name="LocalizationId" type="Int64">185934</field>
+      </object>
+      <object name="locstridItemLongDescriptionId">
+        <field name="LocalizationId" type="Int64">185935</field>
+      </object>
+    </object>
+    <object name="RewardProperties">
+      <field name="selLootingFeedbackType" type="Enum">3</field>
+      <field name="sItemTextureName" type="String">Pistol</field>
+      <field name="bIsItemInterest" type="Boolean">False</field>
+      <object name="locstridTitleRewardMessage" />
+      <object name="locstridDescriptionRewardMessage">
+        <field name="LocalizationId" type="Int64">13952</field>
+      </object>
+    </object>
+    <object name="ShopProperties">
+      <field name="uiItemPrice" type="Int32">15000</field>
+      <field name="itemcategoryItemCategory" type="BinHex">2DE40B80</field>
+      <field name="accessidAccessIdToLockItemInShop" type="BinHex">FF</field>
+      <field name="bAllowTrade" type="Boolean">False</field>
+      <field name="bPromotionalItem" type="Boolean">False</field>
+    </object>
+    <object name="AssetsProperties">
+      <field name="sItemIconTextureName" type="String">wpn_M8M_ULC_CyberPunk</field>
+      <field name="sItemDescriptionTextureName" type="String">default</field>
+      <field name="text_archItemArchetype" type="String">{ffe59a44-0499-4584-a94b-f5b3756d86d2}</field>
+      <field name="archItemArchetype" type="BinHex">F4983A52</field>
+      <field name="tiledbobjectPDATileDbObject" type="BinHex">84B2E888</field>
+    </object>
+    <object name="ProgressionProperties">
+      <object name="ProgressionNodeRequirements" />
+    </object>
+  </object>
+</object>
