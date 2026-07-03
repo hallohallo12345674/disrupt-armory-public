@@ -26,7 +26,7 @@ Configure the required paths in Settings after first launch:
 
 ## Not included
 
-- Folder containing the unpacked original sources for items.lib, shopsettings.lib, and iteminventorylists.lib.
+- Original unpacked sources for items.lib, shopsettings.lib, and iteminventorylists.lib
 - Full `windy_city_depload.dat.converted.xml`
 - External packing tools
 - User workspaces
