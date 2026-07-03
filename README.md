@@ -43,6 +43,15 @@ npm run tauri:build
 
 Run `cargo check` from the `src-tauri/` directory.
 
+## Feedback and support
+
+Feedback, bug reports, and improvement ideas are welcome.
+
+However, DisruptArmory was built primarily for my own WD1 modding workflow. Suggestions may or may not be implemented, depending on whether they fit that workflow and the direction of the tool.
+
+This is a community alpha tool provided as-is. I do not guarantee support, compatibility with every setup, or responsibility for issues caused by using the tool. Always back up your workspace and game files before making changes.
+
+
 ## License
 
 This project is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
