@@ -2,12 +2,26 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   CreateWorkspaceEntityLibraryReport,
+  CustomLocalizationEntry,
+  CustomLocalizationSaveReport,
   EntityTemplateEntry,
+  LocalizationIndex,
+  LocalizationSourceValidation,
   PrepareEntityDepLoadSyncReport,
   PrepareEntityTemplateInsertReport,
   PrepareItemsItemReport,
   RenameXmlFileReport,
   SaveReport,
+  SpkConvertReport,
+  SpkCoverageScanMode,
+  SpkCoverageScanReport,
+  SpkCoverageExportResult,
+  SpkExportFileReport,
+  SpkWorkspaceDeploadStatusReport,
+  PrepareSpkWorkspaceDeploadBasisReport,
+  PrepareSpkSoundDeploadReport,
+  ReconcileSpkSoundDeploadReport,
+  SpkXmlSaveReport,
   StagedListTemplateReport,
   TemplateEntry,
   TemplateImportReport,
@@ -17,6 +31,7 @@ import type {
   ItemPackReport,
   ItemPackSourceValidation,
   EntityPackReport,
+  WorkspaceCustomLocalizationState,
   WorkspaceScan,
   XmlDocumentIndex,
 } from "./types";
@@ -95,6 +110,14 @@ export function renameWorkspaceXmlFile(
   return invoke("rename_workspace_xml_file", { workspaceRoot, currentPath, newTextHidName });
 }
 
+export function renameWorkspaceSpkXmlFile(
+  workspaceRoot: string,
+  currentPath: string,
+  newSpkId: string,
+): Promise<RenameXmlFileReport> {
+  return invoke("rename_workspace_spk_xml_file", { workspaceRoot, currentPath, newSpkId });
+}
+
 export function hashWatchDogs1(input: string): Promise<WatchDogsHashResult> {
   return invoke("hash_watch_dogs_1", { input });
 }
@@ -151,4 +174,149 @@ export function prepareItemsItemInsert(
   insertIndex: number,
 ): Promise<PrepareItemsItemReport> {
   return invoke("prepare_items_item_insert", { workingPath, hidKey, insertIndex });
+}
+
+export function validateLocalizationSource(path: string): Promise<LocalizationSourceValidation> {
+  return invoke("validate_localization_source", { path });
+}
+
+export function loadLocalizationIndex(path: string): Promise<LocalizationIndex> {
+  return invoke("load_localization_index", { path });
+}
+
+export function findNextFreeLocalizationLineId(
+  originalPath: string,
+  start: number,
+  reservedIds: number[],
+): Promise<number> {
+  return invoke("find_next_free_localization_line_id", {
+    originalPath,
+    start,
+    reservedIds,
+  });
+}
+
+export function loadWorkspaceCustomEntries(
+  workspaceRoot: string,
+): Promise<WorkspaceCustomLocalizationState> {
+  return invoke("load_workspace_custom_entries", { workspaceRoot });
+}
+
+export function saveWorkspaceCustomEntries(
+  workspaceRoot: string,
+  entries: CustomLocalizationEntry[],
+): Promise<CustomLocalizationSaveReport> {
+  return invoke("save_workspace_custom_entries", { workspaceRoot, entries });
+}
+
+export function convertSpkToXml(spkPath: string): Promise<SpkConvertReport> {
+  return invoke("convert_spk_to_xml", { spkPath });
+}
+
+export function saveSpkConvertedXml(
+  outputPath: string,
+  xmlContent: string,
+): Promise<SpkXmlSaveReport> {
+  return invoke("save_spk_converted_xml", { outputPath, xmlContent });
+}
+
+export function exportSpkFromXml(
+  xmlContent: string,
+  sourceSpkPath: string,
+  outputPath: string,
+  unchangedOnly: boolean,
+): Promise<SpkExportFileReport> {
+  return invoke("export_spk_from_xml", {
+    xmlContent,
+    sourceSpkPath,
+    outputPath,
+    unchangedOnly,
+  });
+}
+
+export function exportSpkFromSavedXml(
+  xmlPath: string,
+  sourceSpkPath: string,
+  outputPath: string,
+): Promise<SpkExportFileReport> {
+  return invoke("export_spk_from_saved_xml", {
+    xmlPath,
+    sourceSpkPath,
+    outputPath,
+  });
+}
+
+export function inspectSpkWorkspaceDepload(
+  workspaceRoot: string,
+): Promise<SpkWorkspaceDeploadStatusReport> {
+  return invoke("inspect_spk_workspace_depload_command", { workspaceRoot });
+}
+
+export function prepareSpkWorkspaceDeploadBasis(
+  workspaceRoot: string,
+  pendingDeploadPatches: TextPatch[],
+): Promise<PrepareSpkWorkspaceDeploadBasisReport> {
+  return invoke("prepare_spk_workspace_depload_basis_command", {
+    workspaceRoot,
+    pendingDeploadPatches,
+  });
+}
+
+export function prepareSpkSoundDepload(
+  workspaceRoot: string,
+  exportedSpkId: string,
+  spkXmlPath: string,
+  pendingDeploadPatches: TextPatch[],
+): Promise<PrepareSpkSoundDeploadReport> {
+  return invoke("prepare_spk_sound_depload_command", {
+    workspaceRoot,
+    exportedSpkId,
+    spkXmlPath,
+    pendingDeploadPatches,
+  });
+}
+
+export function reconcileSpkSoundDeploadForSave(
+  workspaceRoot: string,
+  spkXmlPath: string,
+  spkXmlPatches: TextPatch[],
+  pendingDeploadPatches: TextPatch[],
+): Promise<ReconcileSpkSoundDeploadReport> {
+  return invoke("reconcile_spk_sound_depload_for_save_command", {
+    workspaceRoot,
+    spkXmlPath,
+    spkXmlPatches,
+    pendingDeploadPatches,
+  });
+}
+
+export function scanSpkCorpus(
+  rootPath: string,
+  mode: SpkCoverageScanMode,
+): Promise<SpkCoverageScanReport> {
+  return invoke("scan_spk_corpus", { rootPath, mode });
+}
+
+export function cancelSpkCorpusScan(): Promise<void> {
+  return invoke("cancel_spk_corpus_scan");
+}
+
+export function exportSpkCoverageReport(
+  report: SpkCoverageScanReport,
+  outputParentDir: string,
+  scanCompletedAt?: string | null,
+): Promise<SpkCoverageExportResult> {
+  return invoke("export_spk_coverage_report_command", {
+    report,
+    outputParentDir,
+    scanCompletedAt: scanCompletedAt ?? null,
+  });
+}
+
+export function startWorkspaceWatch(workspaceRoot: string): Promise<number> {
+  return invoke("start_workspace_watch", { workspaceRoot });
+}
+
+export function stopWorkspaceWatch(): Promise<void> {
+  return invoke("stop_workspace_watch");
 }

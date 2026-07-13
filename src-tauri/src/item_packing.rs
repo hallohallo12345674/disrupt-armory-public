@@ -4,12 +4,16 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+use crate::item_localization::{load_workspace_custom_entries, merge_localization_export};
 use crate::models::{
-    ItemLibPackStep, ItemLibSectionValidation, ItemPackReport, ItemPackSourceValidation,
+    ItemLibPackStep, ItemLibSectionValidation, ItemLocalizationMergeStep,
+    ItemLocalizationPackStep, ItemPackReport, ItemPackSourceValidation,
 };
 use crate::packing::{
-    copy_output_files, create_temp_packing_root, detect_output_files, format_entry, normalize_path,
-    output_snapshot_diff, parse_external_entries, run_external_packing_tool,
+    collect_all_files, collect_immediate_files, collect_localization_pack_artifacts,
+    copy_localization_pack_artifacts, copy_output_files, create_temp_packing_root,
+    detect_output_files, format_entry, normalize_path, output_snapshot_diff,
+    parse_external_entries, run_external_packing_tool, run_localization_pack_tool,
 };
 
 const ITEMS_LIB: &str = "items.lib.xml";
@@ -176,6 +180,8 @@ pub fn pack_item_libraries(
     staging_file_paths: &[String],
     packing_tool_path: &Path,
     output_folder: &Path,
+    localization_original_path: Option<&Path>,
+    localization_pack_tool_path: Option<&Path>,
 ) -> Result<ItemPackReport, String> {
     if !packing_tool_path.is_file() {
         return Err(format!(
@@ -272,13 +278,59 @@ pub fn pack_item_libraries(
     }
 
     let temp_output_files = detect_output_files(&temp_root)?;
-    let final_output_files = copy_output_files(&temp_output_files, output_folder)?;
+    let mut final_output_files = copy_output_files(&temp_output_files, output_folder)?;
 
-    let exit_code = lib_steps
-        .iter()
-        .map(|step| step.exit_code)
-        .max()
-        .unwrap_or(-1);
+    let custom_state = load_workspace_custom_entries(&workspace_root);
+    let (localization_merge_step, localization_pack_step, localization_exit_code) =
+        if custom_state.entries.is_empty() {
+            (
+                Some(ItemLocalizationMergeStep {
+                    skipped: true,
+                    success: true,
+                    original_path: localization_original_path
+                        .map(normalize_path)
+                        .unwrap_or_default(),
+                    output_path: String::new(),
+                    original_entry_count: 0,
+                    custom_entry_count: 0,
+                    merged_entry_count: 0,
+                    errors: Vec::new(),
+                }),
+                Some(ItemLocalizationPackStep {
+                    skipped: true,
+                    tool_path: localization_pack_tool_path
+                        .map(normalize_path)
+                        .unwrap_or_default(),
+                    input_file: String::new(),
+                    working_directory: String::new(),
+                    exit_code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    output_files: Vec::new(),
+                    copied_output_files: Vec::new(),
+                }),
+                0,
+            )
+        } else {
+            run_localization_merge_and_pack(
+                &workspace_root,
+                localization_original_path,
+                localization_pack_tool_path,
+                &custom_state,
+                output_folder,
+                &temp_root,
+                &mut final_output_files,
+            )?
+        };
+
+    let exit_code = [
+        lib_steps.iter().map(|step| step.exit_code).max(),
+        Some(localization_exit_code),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(-1);
 
     Ok(ItemPackReport {
         temp_folder: normalize_path(&temp_root),
@@ -288,10 +340,151 @@ pub fn pack_item_libraries(
             .map(|path| normalize_path(&path))
             .collect(),
         lib_steps,
+        localization_merge_step,
+        localization_pack_step,
         overlaid_workspace_files,
         overlaid_staging_files,
         exit_code,
     })
+}
+
+fn run_localization_merge_and_pack(
+    _workspace_root: &Path,
+    localization_original_path: Option<&Path>,
+    localization_pack_tool_path: Option<&Path>,
+    custom_state: &crate::models::WorkspaceCustomLocalizationState,
+    output_folder: &Path,
+    _temp_root: &Path,
+    final_output_files: &mut Vec<PathBuf>,
+) -> Result<
+    (
+        Option<ItemLocalizationMergeStep>,
+        Option<ItemLocalizationPackStep>,
+        i32,
+    ),
+    String,
+> {
+    if !custom_state.valid {
+        return Err(format!(
+            "Item pack blocked: custom localization file is invalid: {}",
+            custom_state.errors.join("; ")
+        ));
+    }
+
+    let original_path = localization_original_path.ok_or_else(|| {
+        "Item pack blocked: Localization Original File is missing in app settings.".to_string()
+    })?;
+    let pack_tool_path = localization_pack_tool_path.ok_or_else(|| {
+        "Item pack blocked: Localization pack tool is missing in app settings.".to_string()
+    })?;
+
+    let merged_file_name = original_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "localization original file has no file name".to_string())?;
+    let merged_output_path = output_folder.join(merged_file_name);
+    let merge_report = merge_localization_export(
+        original_path,
+        &custom_state.entries,
+        &merged_output_path,
+    )?;
+
+    if !merge_report.success {
+        return Err(format!(
+            "Localization merge failed: {}",
+            merge_report.errors.join("; ")
+        ));
+    }
+
+    final_output_files.push(merged_output_path.clone());
+    final_output_files.sort();
+    final_output_files.dedup();
+
+    let tool_dir = pack_tool_path.parent().ok_or_else(|| {
+        format!(
+            "localization pack tool has no parent directory: {}",
+            pack_tool_path.display()
+        )
+    })?;
+
+    let before_output = collect_all_files(output_folder)?;
+    let before_tool = collect_immediate_files(tool_dir)?;
+
+    let process_output = run_localization_pack_tool(pack_tool_path, &merged_output_path)?;
+
+    let after_output = collect_all_files(output_folder)?;
+    let after_tool = collect_immediate_files(tool_dir)?;
+
+    let new_in_output = output_snapshot_diff(&before_output, &after_output);
+    let new_in_tool = output_snapshot_diff(&before_tool, &after_tool);
+    let artifacts = collect_localization_pack_artifacts(tool_dir, &merged_output_path);
+
+    let mut sources_to_copy = new_in_tool
+        .iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    for artifact in &artifacts {
+        if !sources_to_copy
+            .iter()
+            .any(|path| normalize_path(path) == normalize_path(artifact))
+        {
+            sources_to_copy.push(artifact.clone());
+        }
+    }
+    for path in &new_in_output {
+        let path_buf = PathBuf::from(path);
+        if !sources_to_copy
+            .iter()
+            .any(|existing| normalize_path(existing) == normalize_path(&path_buf))
+        {
+            sources_to_copy.push(path_buf);
+        }
+    }
+
+    let copied_targets = if sources_to_copy.is_empty() {
+        Vec::new()
+    } else {
+        copy_localization_pack_artifacts(&sources_to_copy, output_folder)?
+    };
+    let copied_output_files: Vec<String> = copied_targets
+        .iter()
+        .map(|path| normalize_path(path))
+        .collect();
+
+    let mut pack_output_files = new_in_output;
+    pack_output_files.extend(new_in_tool);
+    for artifact in artifacts {
+        let normalized = normalize_path(&artifact);
+        if !pack_output_files.contains(&normalized) {
+            pack_output_files.push(normalized);
+        }
+    }
+    pack_output_files.sort();
+    pack_output_files.dedup();
+
+    for copied in &copied_output_files {
+        final_output_files.push(PathBuf::from(copied));
+    }
+    final_output_files.sort();
+    final_output_files.dedup();
+
+    let pack_step = ItemLocalizationPackStep {
+        skipped: false,
+        tool_path: normalize_path(pack_tool_path),
+        input_file: normalize_path(&merged_output_path),
+        working_directory: normalize_path(tool_dir),
+        exit_code: process_output.exit_code,
+        stdout: process_output.stdout,
+        stderr: process_output.stderr,
+        output_files: pack_output_files,
+        copied_output_files,
+    };
+
+    Ok((
+        Some(merge_report),
+        Some(pack_step),
+        process_output.exit_code,
+    ))
 }
 
 fn normalize_workspace_item_path(
@@ -695,8 +888,17 @@ mod tests {
         let tool = write_item_stub_tool("pack-empty-item");
         let output = workspace.join(DEFAULT_PACK_OUTPUT_DIR_NAME);
 
-        let error = pack_item_libraries(&workspace, &originals, "", &[], &tool, &output)
-            .expect_err("empty item path");
+        let error = pack_item_libraries(
+            &workspace,
+            &originals,
+            "",
+            &[],
+            &tool,
+            &output,
+            None,
+            None,
+        )
+        .expect_err("empty item path");
 
         assert!(error.contains("Exactly one workspace item XML"));
     }
@@ -720,11 +922,15 @@ mod tests {
             &[],
             &tool,
             &output,
+            None,
+            None,
         )
         .expect("pack");
 
         assert_eq!(report.lib_steps.len(), 3);
         assert_eq!(report.exit_code, 0);
+        assert!(report.localization_merge_step.as_ref().is_some_and(|step| step.skipped));
+        assert!(report.localization_pack_step.as_ref().is_some_and(|step| step.skipped));
         assert_eq!(report.lib_steps[0].lib_file_name, "items.lib.xml");
         assert_eq!(
             report.lib_steps[1].lib_file_name,
@@ -740,6 +946,79 @@ mod tests {
             .output_files
             .iter()
             .any(|path| path.ends_with("items.lib")));
+    }
+
+    #[test]
+    fn pack_runs_localization_merge_and_pack_when_custom_entries_exist() {
+        let workspace = test_originals("pack-loc-workspace");
+        let originals = test_originals("pack-loc-originals");
+        setup_full_originals(&originals);
+
+        let workspace_item = workspace.join("Weapon.Pistols.Custom.xml");
+        fs::write(&workspace_item, "<object name=\"libobj\" />").expect("write item");
+
+        let loc_dir = workspace.join("localization");
+        fs::create_dir_all(&loc_dir).expect("loc dir");
+        fs::write(
+            loc_dir.join("custom_entries.xml"),
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<stringtable language="english">
+  <section name="DUMMY">
+    <string enum="dummy" LineId="19001004" value="Custom Name" />
+  </section>
+</stringtable>
+"#,
+        )
+        .expect("write custom entries");
+
+        let original_loc = originals.join("main_english.xml");
+        fs::write(
+            &original_loc,
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<stringtable language="english">
+  <section name="DUMMY">
+    <string enum="dummy" LineId="105541" value="P-9mm" />
+  </section>
+</stringtable>
+"#,
+        )
+        .expect("write original loc");
+
+        let item_tool = write_item_stub_tool("pack-loc-item");
+        let loc_tool = write_loc_stub_tool("pack-loc-tool", "loc");
+        let output = workspace.join(DEFAULT_PACK_OUTPUT_DIR_NAME);
+
+        let report = pack_item_libraries(
+            &workspace,
+            &originals,
+            &workspace_item.to_string_lossy(),
+            &[],
+            &item_tool,
+            &output,
+            Some(&original_loc),
+            Some(&loc_tool),
+        )
+        .expect("pack");
+
+        assert_eq!(report.lib_steps.len(), 3);
+        let merge = report
+            .localization_merge_step
+            .as_ref()
+            .expect("merge step");
+        assert!(!merge.skipped);
+        assert!(merge.success);
+        assert_eq!(merge.custom_entry_count, 1);
+        assert_eq!(merge.merged_entry_count, 2);
+
+        let pack = report
+            .localization_pack_step
+            .as_ref()
+            .expect("loc pack step");
+        assert!(!pack.skipped);
+        assert_eq!(pack.exit_code, 0);
+        assert!(output.join("main_english.xml").is_file());
+        assert!(output.join("main_english.loc").is_file());
+        assert!(loc_tool.parent().expect("stub parent").join("main_english.loc").is_file());
     }
 
     #[test]
@@ -819,6 +1098,34 @@ mod tests {
             .join("item-packing-tests")
             .join(format!("{label}-{}-{unique}", std::process::id()));
         fs::create_dir_all(&path).expect("create test dir");
+        path
+    }
+
+    fn write_loc_stub_tool(label: &str, output_extension: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let path = std::env::current_dir()
+            .expect("current dir")
+            .join("target")
+            .join("item-packing-tests")
+            .join(format!(
+                "loc-pack-stub-{label}-{}-{unique}.cmd",
+                std::process::id()
+            ));
+        fs::create_dir_all(path.parent().expect("stub parent")).expect("create stub dir");
+        fs::write(
+            &path,
+            format!(
+                "@echo off\r\n\
+                 echo loc-pack-ok\r\n\
+                 echo loc-pack-ok 1>&2\r\n\
+                 echo packed>\"%~dp0%~n1.{output_extension}\"\r\n\
+                 exit /b 0\r\n"
+            ),
+        )
+        .expect("write stub");
         path
     }
 

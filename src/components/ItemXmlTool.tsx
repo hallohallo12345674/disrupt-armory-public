@@ -44,6 +44,7 @@ interface ItemXmlToolProps {
   isValidatingItemPackSources: boolean;
   hasOpenItemPatches: boolean;
   canPackItem: boolean;
+  itemPackLocalizationHint: string | null;
   itemWorkspaceFiles: WorkspaceFile[];
   itemPackSelectedFilePath: string | null;
   onSelectItemPackFile: (filePath: string) => void;
@@ -97,6 +98,90 @@ function ItemLibValidationSection({
       ) : (
         <span className="item-pack-validation-ok">All referenced files present</span>
       )}
+    </div>
+  );
+}
+
+function ItemLocalizationMergeReportSection({
+  step,
+}: {
+  step: NonNullable<ItemPackReport["localization_merge_step"]>;
+}) {
+  return (
+    <div className="item-pack-lib-report">
+      <h3>Localization Merge</h3>
+      <div className="pack-report-meta">
+        <span className={step.skipped ? "ok" : step.success ? "ok" : "error"}>
+          Status {step.skipped ? "skipped" : step.success ? "success" : "error"}
+        </span>
+        {step.original_path ? <span>Original {step.original_path}</span> : null}
+        {step.output_path ? <span>Output {step.output_path}</span> : null}
+        {!step.skipped ? (
+          <>
+            <span>Original entries {step.original_entry_count}</span>
+            <span>Custom entries {step.custom_entry_count}</span>
+            <span>Merged entries {step.merged_entry_count}</span>
+          </>
+        ) : null}
+      </div>
+      {step.errors.length > 0 ? (
+        <div className="item-pack-missing-files">
+          <strong>Errors</strong>
+          <ul>
+            {step.errors.map((error) => (
+              <li key={error}>{error}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ItemLocalizationPackReportSection({
+  step,
+}: {
+  step: NonNullable<ItemPackReport["localization_pack_step"]>;
+}) {
+  return (
+    <div className="item-pack-lib-report">
+      <h3>Localization Pack</h3>
+      <div className="pack-report-meta">
+        <span className={step.skipped ? "ok" : step.exit_code === 0 ? "ok" : "error"}>
+          Status {step.skipped ? "skipped" : step.exit_code === 0 ? "success" : "error"}
+        </span>
+        {!step.skipped ? (
+          <>
+            <span>Exit-Code {step.exit_code}</span>
+            <span>Tool {step.tool_path}</span>
+            <span>Input {step.input_file}</span>
+            {step.copied_output_files.length > 0 ? (
+              <span>Output {step.copied_output_files.join(", ")}</span>
+            ) : step.output_files.length > 0 ? (
+              <>
+                <span>Detected {step.output_files.join(", ")}</span>
+                <span className="item-inspector-hint">
+                  Pack output was found in the tool folder but was not copied to Packed/.
+                </span>
+              </>
+            ) : (
+              <span>Output (no new files detected)</span>
+            )}
+          </>
+        ) : null}
+      </div>
+      {!step.skipped ? (
+        <>
+          <label>
+            <span>stdout</span>
+            <textarea className="pack-report-output" readOnly value={step.stdout || "(empty)"} />
+          </label>
+          <label>
+            <span>stderr</span>
+            <textarea className="pack-report-output" readOnly value={step.stderr || "(empty)"} />
+          </label>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -157,6 +242,7 @@ export function ItemXmlTool({
   isValidatingItemPackSources,
   hasOpenItemPatches,
   canPackItem,
+  itemPackLocalizationHint,
   itemWorkspaceFiles,
   itemPackSelectedFilePath,
   onSelectItemPackFile,
@@ -207,7 +293,11 @@ export function ItemXmlTool({
   const packOverallSuccess =
     itemPackReport != null &&
     itemPackReport.exit_code === 0 &&
-    itemPackReport.lib_steps.every((step) => step.exit_code === 0);
+    itemPackReport.lib_steps.every((step) => step.exit_code === 0) &&
+    (itemPackReport.localization_merge_step?.skipped ||
+      itemPackReport.localization_merge_step?.success === true) &&
+    (itemPackReport.localization_pack_step?.skipped ||
+      itemPackReport.localization_pack_step?.exit_code === 0);
 
   return (
     <section className="main-panel">
@@ -406,6 +496,16 @@ export function ItemXmlTool({
               </div>
             ) : null}
 
+            {itemPackLocalizationHint ? (
+              <div
+                className={`template-status ${
+                  canPackItem && itemPackLocalizationHint.includes("require") ? "error" : "ok"
+                }`}
+              >
+                {itemPackLocalizationHint}
+              </div>
+            ) : null}
+
             <div className="item-pack-item-selection">
               <h2>Item XML for pack</h2>
               <span>Exactly one workspace item XML is overlaid on the original `items/` folder.</span>
@@ -499,6 +599,16 @@ export function ItemXmlTool({
                     {itemPackReport.lib_steps.map((step) => (
                       <ItemLibPackReportSection key={step.lib_file_name} step={step} />
                     ))}
+                    {itemPackReport.localization_merge_step ? (
+                      <ItemLocalizationMergeReportSection
+                        step={itemPackReport.localization_merge_step}
+                      />
+                    ) : null}
+                    {itemPackReport.localization_pack_step ? (
+                      <ItemLocalizationPackReportSection
+                        step={itemPackReport.localization_pack_step}
+                      />
+                    ) : null}
                   </div>
                 ) : (
                   <div className="template-empty">

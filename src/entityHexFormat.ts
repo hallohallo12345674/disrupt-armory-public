@@ -23,6 +23,37 @@ export function isValidCompactU32Hex(value: string): boolean {
   return trimmed.length === 8 && /^[0-9A-Fa-f]{8}$/.test(trimmed);
 }
 
+/** SPK id (8 hex chars) → EntityLibrary sound bytes with reversed byte order. */
+export function formatSpkIdToEntitySoundBytes(value: string): string {
+  const trimmed = value.trim();
+  if (!isValidCompactU32Hex(trimmed)) {
+    throw new Error("invalid compact u32 hex");
+  }
+  const upper = trimmed.toUpperCase();
+  return `${upper.slice(6, 8)} ${upper.slice(4, 6)} ${upper.slice(2, 4)} ${upper.slice(0, 2)}`;
+}
+
+export function parseSpkIdFromFileName(
+  fileName: string,
+): { ok: true; id: string } | { ok: false; error: string } {
+  const baseName = fileName.trim().split(/[/\\]/).pop() ?? fileName.trim();
+  const lower = baseName.toLowerCase();
+  if (!lower.endsWith(".spk")) {
+    return {
+      ok: false,
+      error: "Invalid SPK file name: expected an .spk file with an 8-digit hex id (e.g. 003a9714.spk).",
+    };
+  }
+  const stem = baseName.slice(0, -4);
+  if (stem.length !== 8 || !/^[0-9A-Fa-f]{8}$/.test(stem)) {
+    return {
+      ok: false,
+      error: `Invalid SPK file name "${baseName}": the name without extension must be exactly 8 hex characters (e.g. 003a9714.spk).`,
+    };
+  }
+  return { ok: true, id: stem.toUpperCase() };
+}
+
 export function formatCompactHexToSpacedBytes(value: string): string {
   const trimmed = value.trim();
   if (!isValidCompactU32Hex(trimmed)) {

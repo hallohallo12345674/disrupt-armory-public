@@ -11,8 +11,9 @@ use crate::entity_depload::{
 use crate::entity_hex_format::normalize_spaced_hex;
 use crate::entity_library::{index_entity_library, strip_utf8_bom, validate_entity_library};
 use crate::models::{
-    CreateWorkspaceEntityLibraryReport, EntityLibraryIndex, EntityReferenceEntry,
-    EntityTemplateEntry, PrepareEntityTemplateInsertReport, TextPatch, ValidationSeverity,
+    CreateWorkspaceEntityLibraryReport, DeploadContainerInsertResult, EntityLibraryIndex,
+    EntityReferenceEntry, EntityTemplateDeploadStatus, EntityTemplateEntry,
+    PrepareEntityTemplateInsertReport, TextPatch, ValidationSeverity,
 };
 use crate::patcher::apply_patches;
 use crate::xml_indexer::is_entity_library_xml;
@@ -59,6 +60,31 @@ pub fn prepare_entity_template_insert(
         ENTITY_TEMPLATE_SOURCE_XML,
         reference_source_xml(),
     )
+}
+
+fn build_depload_statuses_from_results(
+    selected_templates: &[EntityTemplateEntry],
+    uid_results: &[DeploadContainerInsertResult],
+) -> Vec<EntityTemplateDeploadStatus> {
+    selected_templates
+        .iter()
+        .filter_map(|template| {
+            let uid = template.uid.as_deref()?.trim().to_string();
+            let uid_result = uid_results
+                .iter()
+                .find(|result| result.uid.trim() == uid.trim())?;
+            Some(EntityTemplateDeploadStatus {
+                template_id: template.template_id.clone(),
+                template_name: template
+                    .hid_name
+                    .clone()
+                    .unwrap_or_else(|| template.template_id.clone()),
+                entity_uid: uid,
+                container_id: uid_result.container_id.clone(),
+                status: uid_result.status.clone(),
+            })
+        })
+        .collect()
 }
 
 fn prepare_entity_template_insert_with_source(
@@ -133,6 +159,7 @@ fn prepare_entity_template_insert_with_source(
             depload_patches: Vec::new(),
             depload_blocked: false,
             depload_message: None,
+            depload_statuses: Vec::new(),
             template_ids: deduped_template_ids,
             message,
         });
@@ -141,24 +168,33 @@ fn prepare_entity_template_insert_with_source(
     let template_uids = collect_uids_from_templates(&template_index, &deduped_template_ids)?;
     let workspace_root = resolve_workspace_root_for_entity_library(workspace_entity_path)?;
     let depload_path = workspace_depload_path(&workspace_root);
-    let depload_patches = match prepare_depload_container_inserts_with_source(
-        &depload_path,
-        &template_uids,
-        pending_depload_patches,
-        depload_source,
-    ) {
-        Ok(patches) => patches,
-        Err(message) => {
-            return Ok(PrepareEntityTemplateInsertReport {
-                blocked: true,
-                patches: Vec::new(),
-                depload_patches: Vec::new(),
-                depload_blocked: true,
-                depload_message: Some(message.clone()),
-                template_ids: deduped_template_ids,
-                message: format!("Depload preparation blocked: {message}"),
-            });
-        }
+    let (depload_patches, depload_uid_results, depload_warnings) =
+        match prepare_depload_container_inserts_with_source(
+            &depload_path,
+            &template_uids,
+            pending_depload_patches,
+            depload_source,
+        ) {
+            Ok(result) => result,
+            Err(message) => {
+                return Ok(PrepareEntityTemplateInsertReport {
+                    blocked: true,
+                    patches: Vec::new(),
+                    depload_patches: Vec::new(),
+                    depload_blocked: true,
+                    depload_message: Some(message.clone()),
+                    depload_statuses: Vec::new(),
+                    template_ids: deduped_template_ids,
+                    message: format!("Depload preparation blocked: {message}"),
+                });
+            }
+        };
+    let depload_statuses =
+        build_depload_statuses_from_results(&selected_templates, &depload_uid_results);
+    let depload_message = if depload_warnings.is_empty() {
+        None
+    } else {
+        Some(depload_warnings.join(" "))
     };
 
     let blocks = extract_template_blocks(
@@ -217,7 +253,8 @@ fn prepare_entity_template_insert_with_source(
         patches: vec![patch],
         depload_patches,
         depload_blocked: false,
-        depload_message: None,
+        depload_message,
+        depload_statuses,
         template_ids: deduped_template_ids,
         message: format!(
             "Prepared insertion of {} EntityReference template(s) into {file_path_display}.",
@@ -285,6 +322,24 @@ fn create_workspace_entity_library_from_templates_with_source(
         ));
     }
 
+    let template_uids = collect_uids_from_templates(&index, &deduped_template_ids)?;
+    let selected_templates = collect_selected_templates(&index, &deduped_template_ids)?;
+    let depload_path = workspace_depload_path(&workspace_root);
+
+    let depload_prepare_result = if depload_path.exists() {
+        Some(
+            prepare_depload_container_inserts_with_source(
+                &depload_path,
+                &template_uids,
+                &[],
+                depload_source,
+            )
+            .map_err(|message| format!("Depload preparation blocked: {message}"))?,
+        )
+    } else {
+        None
+    };
+
     if let Some(parent) = target_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create directory {}: {err}", parent.display()))?;
@@ -293,21 +348,33 @@ fn create_workspace_entity_library_from_templates_with_source(
     fs::write(&target_path, &content)
         .map_err(|err| format!("failed to write {WORKSPACE_WEAPONS_RELATIVE_PATH}: {err}"))?;
 
-    let template_uids = collect_uids_from_templates(&index, &deduped_template_ids)?;
-    let depload_content = create_workspace_depload_from_uids_with_source(depload_source, &template_uids)?;
-    let depload_path = workspace_depload_path(&workspace_root);
-    if depload_path.exists() {
-        return Err(format!(
-            "workspace already contains {WORKSPACE_DEPLOAD_RELATIVE_PATH}"
-        ));
-    }
-    fs::write(&depload_path, &depload_content).map_err(|err| {
-        format!("failed to write {WORKSPACE_DEPLOAD_RELATIVE_PATH}: {err}")
-    })?;
+    let (created_depload_path, depload_patches, depload_message, depload_statuses) =
+        if let Some((depload_patches, depload_uid_results, depload_warnings)) =
+            depload_prepare_result
+        {
+            let depload_message = if depload_warnings.is_empty() {
+                None
+            } else {
+                Some(depload_warnings.join(" "))
+            };
+            let depload_statuses =
+                build_depload_statuses_from_results(&selected_templates, &depload_uid_results);
+            (None, depload_patches, depload_message, depload_statuses)
+        } else {
+            let depload_content =
+                create_workspace_depload_from_uids_with_source(depload_source, &template_uids)?;
+            fs::write(&depload_path, &depload_content).map_err(|err| {
+                format!("failed to write {WORKSPACE_DEPLOAD_RELATIVE_PATH}: {err}")
+            })?;
+            (Some(normalize_path(&depload_path)), Vec::new(), None, Vec::new())
+        };
 
     Ok(CreateWorkspaceEntityLibraryReport {
         created_file_path: target_path_display,
-        created_depload_path: Some(normalize_path(&depload_path)),
+        created_depload_path,
+        depload_patches,
+        depload_message,
+        depload_statuses,
         template_ids: deduped_template_ids,
         entity_count: blocks.len(),
     })
@@ -1048,6 +1115,107 @@ mod tests {
     }
 
     #[test]
+    fn create_workspace_entity_library_prepares_depload_patches_when_depload_exists() {
+        let workspace = temp_workspace("create-with-existing-depload");
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\057DE752">
+    <CPhysResource ID="__Unknown\39019A94" />
+  </CBinaryResourceContainer>
+</root>"#,
+        );
+
+        let report = create_workspace_entity_library_from_templates_with_source(
+            &workspace,
+            &["entity:0".to_string()],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("create workspace entity library");
+
+        assert!(workspace.join(WORKSPACE_WEAPONS_RELATIVE_PATH).exists());
+        assert!(workspace_depload_path(&workspace).exists());
+        assert!(report.created_depload_path.is_none());
+        assert_eq!(report.depload_patches.len(), 1);
+        assert!(report
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\8106BD9F"));
+        assert_eq!(report.depload_statuses.len(), 1);
+        assert_eq!(report.depload_statuses[0].status, "inserted");
+
+        let depload_on_disk =
+            fs::read_to_string(workspace_depload_path(&workspace)).expect("read depload");
+        assert!(!depload_on_disk.contains("__Unknown\\8106BD9F"));
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn create_workspace_entity_library_skips_existing_depload_container_when_depload_exists() {
+        let workspace = temp_workspace("create-skip-existing-depload");
+        write_workspace_depload(&workspace, TEST_DEPLOAD_SOURCE);
+
+        let report = create_workspace_entity_library_from_templates_with_source(
+            &workspace,
+            &["entity:0".to_string()],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("create workspace entity library");
+
+        assert!(report.created_depload_path.is_none());
+        assert!(report.depload_patches.is_empty());
+        assert_eq!(report.depload_statuses.len(), 1);
+        assert_eq!(report.depload_statuses[0].status, "already_present");
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn create_workspace_entity_library_prepares_multiple_depload_patches_when_depload_exists() {
+        let workspace = temp_workspace("create-multiple-depload-patches");
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\99999999">
+    <CPhysResource ID="__Unknown\39019A94" />
+  </CBinaryResourceContainer>
+</root>"#,
+        );
+
+        let report = create_workspace_entity_library_from_templates_with_source(
+            &workspace,
+            &["entity:0".to_string(), "entity:1".to_string()],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("create workspace entity library");
+
+        assert_eq!(report.entity_count, 2);
+        assert!(report.created_depload_path.is_none());
+        assert_eq!(report.depload_patches.len(), 1);
+        assert!(report
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\8106BD9F"));
+        assert!(report
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\057DE752"));
+        assert_eq!(report.depload_statuses.len(), 2);
+        assert!(report
+            .depload_statuses
+            .iter()
+            .all(|status| status.status == "inserted"));
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
     fn create_workspace_entity_library_creates_libraries_directory() {
         let workspace = temp_workspace("create-libraries-dir");
         assert!(!workspace.join("libraries").exists());
@@ -1709,6 +1877,271 @@ mod tests {
         let patched = apply_patches(&original, &second.patches).expect("apply patches");
         assert!(!patched.contains("</EntityReference></EntityLibrary>"));
         assert!(second.patches[0].new_text.ends_with('\n'));
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    fn write_workspace_depload(workspace: &Path, content: &str) {
+        fs::write(workspace_depload_path(workspace), content).expect("write workspace depload");
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_appends_missing_depload_container() {
+        let workspace = temp_workspace("prepare-append-depload");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\057DE752">
+    <CPhysResource ID="__Unknown\39019A94" />
+  </CBinaryResourceContainer>
+</root>"#,
+        );
+
+        let report = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:0".to_string()],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("prepare");
+
+        assert!(!report.blocked);
+        assert_eq!(report.patches.len(), 1);
+        assert_eq!(report.depload_patches.len(), 1);
+        assert!(report
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\8106BD9F"));
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_skips_existing_depload_container() {
+        let workspace = temp_workspace("prepare-skip-existing-depload");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(&workspace, TEST_DEPLOAD_SOURCE);
+
+        let report = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:0".to_string()],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("prepare");
+
+        assert!(!report.blocked);
+        assert_eq!(report.patches.len(), 1);
+        assert!(report.depload_patches.is_empty());
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_warns_on_missing_depload_reference() {
+        let workspace = temp_workspace("prepare-missing-depload-reference");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?><root></root>"#,
+        );
+
+        let report = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:0".to_string()],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?><root></root>"#,
+        )
+        .expect("prepare");
+
+        assert!(!report.blocked);
+        assert_eq!(report.patches.len(), 1);
+        assert!(report.depload_patches.is_empty());
+        assert!(report.depload_message.as_ref().is_some_and(|msg| msg.contains("8106BD9F")));
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_pending_depload_container_blocks_duplicate() {
+        let workspace = temp_workspace("prepare-pending-depload-container");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?><root></root>"#,
+        );
+
+        let first = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:0".to_string()],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("first prepare");
+        assert_eq!(first.depload_patches.len(), 1);
+
+        let second = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:1".to_string()],
+            &first.patches,
+            &first.depload_patches,
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("second prepare");
+
+        assert!(!second.blocked);
+        assert_eq!(second.depload_patches.len(), 1);
+        assert!(second
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\8106BD9F"));
+        assert!(second
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\057DE752"));
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_accumulates_depload_without_save() {
+        let workspace = temp_workspace("prepare-accumulate-depload");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?><root></root>"#,
+        );
+
+        let first = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:0".to_string()],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("first prepare");
+        assert_eq!(first.depload_patches.len(), 1);
+
+        let second = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:1".to_string()],
+            &first.patches,
+            &first.depload_patches,
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("second prepare");
+
+        assert!(!second.blocked);
+        assert_eq!(second.depload_patches.len(), 1);
+        assert!(second
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\8106BD9F"));
+        assert!(second
+            .depload_patches[0]
+            .new_text
+            .contains("__Unknown\\057DE752"));
+        assert_eq!(
+            second
+                .depload_statuses
+                .iter()
+                .find(|status| status.template_id == "entity:1")
+                .map(|status| status.status.as_str()),
+            Some("inserted")
+        );
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_depload_status_already_present() {
+        let workspace = temp_workspace("prepare-depload-already-present");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(&workspace, TEST_DEPLOAD_SOURCE);
+
+        let report = prepare_entity_template_insert_with_source(
+            &path,
+            &["entity:0".to_string()],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("prepare");
+
+        assert_eq!(
+            report
+                .depload_statuses
+                .iter()
+                .find(|status| status.template_id == "entity:0")
+                .map(|status| status.status.as_str()),
+            Some("already_present")
+        );
+        assert!(report.depload_patches.is_empty());
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prepare_entity_template_insert_three_templates_mixed_depload() {
+        let workspace = temp_workspace("prepare-three-mixed-depload");
+        let path = write_workspace_entity_library(&workspace, EMPTY_ENTITY_LIBRARY);
+        write_workspace_depload(
+            &workspace,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\8106BD9F">
+    <CPhysResource ID="__Unknown\39019A94" />
+  </CBinaryResourceContainer>
+</root>"#,
+        );
+
+        let report = prepare_entity_template_insert_with_source(
+            &path,
+            &[
+                "entity:0".to_string(),
+                "entity:1".to_string(),
+            ],
+            &[],
+            &[],
+            TWO_ENTITY_REFERENCE_SOURCE,
+            TEST_DEPLOAD_SOURCE,
+        )
+        .expect("prepare");
+
+        assert!(!report.blocked);
+        assert_eq!(report.depload_patches.len(), 1);
+        assert!(report.depload_patches[0].new_text.contains("__Unknown\\057DE752"));
+        assert!(!report.depload_patches[0].new_text.contains("__Unknown\\8106BD9F"));
+        assert_eq!(
+            report
+                .depload_statuses
+                .iter()
+                .find(|status| status.template_id == "entity:0")
+                .map(|status| status.status.as_str()),
+            Some("already_present")
+        );
+        assert_eq!(
+            report
+                .depload_statuses
+                .iter()
+                .find(|status| status.template_id == "entity:1")
+                .map(|status| status.status.as_str()),
+            Some("inserted")
+        );
 
         let _ = fs::remove_dir_all(workspace);
     }

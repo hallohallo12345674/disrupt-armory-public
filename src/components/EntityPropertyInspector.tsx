@@ -13,6 +13,7 @@ import {
   getEntityEntries,
   isItemEntityLinkSource,
   isModelFileEntityLinkSource,
+  isSpkFileEntityLinkSource,
   type EntityInspectorFieldRow,
   type EntityLinkSourceKind,
 } from "../viewModel";
@@ -28,6 +29,7 @@ interface EntityPropertyInspectorProps {
   entityLinkedItemFileName: string | null;
   entityLinkedWeaponParamFileName: string | null;
   entityLinkedModelFileName: string | null;
+  entityLinkedSpkFileName: string | null;
   onSelectEntity: (entryIndex: number) => void;
   onAttributeCommit: (row: EntityInspectorFieldRow, span: EntityAttributeSpan, newValue: string) => void;
   onEntityLink: (
@@ -44,6 +46,7 @@ function EntityInspectorField({
   entityLinkedItemFileName,
   entityLinkedWeaponParamFileName,
   entityLinkedModelFileName,
+  entityLinkedSpkFileName,
   onAttributeCommit,
   onEntityLink,
 }: {
@@ -53,6 +56,7 @@ function EntityInspectorField({
   entityLinkedItemFileName: string | null;
   entityLinkedWeaponParamFileName: string | null;
   entityLinkedModelFileName: string | null;
+  entityLinkedSpkFileName: string | null;
   onAttributeCommit: (row: EntityInspectorFieldRow, span: EntityAttributeSpan, newValue: string) => void;
   onEntityLink: (
     linkSource: EntityLinkSourceKind,
@@ -75,9 +79,13 @@ function EntityInspectorField({
       ? entityLinkedItemFileName
       : linkSource && isModelFileEntityLinkSource(linkSource)
         ? entityLinkedModelFileName
-        : linkSource
-          ? entityLinkedWeaponParamFileName
-          : null;
+        : linkSource && isSpkFileEntityLinkSource(linkSource)
+          ? entityLinkedSpkFileName
+          : linkSource
+            ? entityLinkedWeaponParamFileName
+            : null;
+  const linkButtonText =
+    linkSource && isSpkFileEntityLinkSource(linkSource) ? "Link SPK" : "Link";
 
   const fieldKey =
     span != null ? `${field.label}:${span.value_start}:${span.value_end}` : field.label;
@@ -180,7 +188,7 @@ function EntityInspectorField({
               title={linkButtonLabel}
               onClick={() => onEntityLink(linkSource, field, span)}
             >
-              Link
+              {linkButtonText}
             </button>
           ) : null}
         </div>
@@ -203,6 +211,7 @@ function EntityInspectorGroup({
   entityLinkedItemFileName,
   entityLinkedWeaponParamFileName,
   entityLinkedModelFileName,
+  entityLinkedSpkFileName,
   onAttributeCommit,
   onEntityLink,
 }: {
@@ -213,6 +222,7 @@ function EntityInspectorGroup({
   entityLinkedItemFileName: string | null;
   entityLinkedWeaponParamFileName: string | null;
   entityLinkedModelFileName: string | null;
+  entityLinkedSpkFileName: string | null;
   onAttributeCommit: (row: EntityInspectorFieldRow, span: EntityAttributeSpan, newValue: string) => void;
   onEntityLink: (
     linkSource: EntityLinkSourceKind,
@@ -238,6 +248,7 @@ function EntityInspectorGroup({
               entityLinkedItemFileName={entityLinkedItemFileName}
               entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
               entityLinkedModelFileName={entityLinkedModelFileName}
+              entityLinkedSpkFileName={entityLinkedSpkFileName}
               onAttributeCommit={onAttributeCommit}
               onEntityLink={onEntityLink}
             />
@@ -259,6 +270,7 @@ export function EntityPropertyInspector({
   entityLinkedItemFileName,
   entityLinkedWeaponParamFileName,
   entityLinkedModelFileName,
+  entityLinkedSpkFileName,
   onSelectEntity,
   onAttributeCommit,
   onEntityLink,
@@ -441,6 +453,7 @@ export function EntityPropertyInspector({
           entityLinkedItemFileName={entityLinkedItemFileName}
           entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
           entityLinkedModelFileName={entityLinkedModelFileName}
+          entityLinkedSpkFileName={entityLinkedSpkFileName}
           onAttributeCommit={onAttributeCommit}
           onEntityLink={onEntityLink}
         />
@@ -454,6 +467,7 @@ export function EntityPropertyInspector({
           entityLinkedItemFileName={entityLinkedItemFileName}
           entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
           entityLinkedModelFileName={entityLinkedModelFileName}
+          entityLinkedSpkFileName={entityLinkedSpkFileName}
           onAttributeCommit={onAttributeCommit}
           onEntityLink={onEntityLink}
         />
@@ -467,6 +481,7 @@ export function EntityPropertyInspector({
           entityLinkedItemFileName={entityLinkedItemFileName}
           entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
           entityLinkedModelFileName={entityLinkedModelFileName}
+          entityLinkedSpkFileName={entityLinkedSpkFileName}
           onAttributeCommit={onAttributeCommit}
           onEntityLink={onEntityLink}
         />
@@ -480,6 +495,7 @@ export function EntityPropertyInspector({
           entityLinkedItemFileName={entityLinkedItemFileName}
           entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
           entityLinkedModelFileName={entityLinkedModelFileName}
+          entityLinkedSpkFileName={entityLinkedSpkFileName}
           onAttributeCommit={onAttributeCommit}
           onEntityLink={onEntityLink}
         />
@@ -509,6 +525,7 @@ export function EntityPropertyInspector({
                       entityLinkedItemFileName={entityLinkedItemFileName}
                       entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
                       entityLinkedModelFileName={entityLinkedModelFileName}
+                      entityLinkedSpkFileName={entityLinkedSpkFileName}
                       onAttributeCommit={onAttributeCommit}
                       onEntityLink={onEntityLink}
                     />

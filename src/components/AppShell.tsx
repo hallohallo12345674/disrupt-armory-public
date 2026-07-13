@@ -1,12 +1,20 @@
 import { useMemo, useState } from "react";
 import type {
+  CustomLocalizationEntry,
   EntityAttributeSpan,
   EntityTemplateEntry,
   ItemAssignmentState,
   EntityPackReport,
   ItemPackReport,
   ItemPackSourceValidation,
+  LocalizationIndex,
+  LocalizationPendingEntry,
   LogEntry,
+  SpkXmlFieldEntry,
+  SpkWorkspaceDeploadStatusReport,
+  PrepareSpkSoundDeploadReport,
+  SpkCombinedExportResult,
+  SpkSoundDeploadInput,
   StagedListTemplateReport,
   TemplateEntry,
   TextPatch,
@@ -17,7 +25,8 @@ import type {
   XmlDocumentIndex,
   XmlField,
 } from "../types";
-import { isItemWorkspaceFile, isWeaponWorkspaceFile, isEntityWorkspaceFile, type EntityInspectorFieldRow, type EntityLinkSourceKind } from "../viewModel";
+import { isItemWorkspaceFile, isWeaponWorkspaceFile, isEntityWorkspaceFile, isSpkWorkspaceFile, type EntityInspectorFieldRow, type EntityLinkSourceKind } from "../viewModel";
+import type { ItemLocalizationObjectName } from "../itemLocalization";
 import { collectPendingPatchFilePaths } from "../patches";
 import { BottomDock } from "./BottomDock";
 import { EntityLibraryTool } from "./EntityLibraryTool";
@@ -31,8 +40,13 @@ import { ItemPropertyInspector } from "./ItemPropertyInspector";
 import { ItemXmlTool } from "./ItemXmlTool";
 import { ProjectExplorer } from "./ProjectExplorer";
 import { PropertyInspector } from "./PropertyInspector";
+import { SpkCoverageTool } from "./SpkCoverageTool";
+import { SpkPropertyInspector } from "./SpkPropertyInspector";
+import { SpkXmlTool } from "./SpkXmlTool";
 import { ToolRail } from "./ToolRail";
 import { WeaponXmlTool } from "./WeaponXmlTool";
+
+const EMPTY_PATCHES = new Map<string, TextPatch>();
 
 interface AppShellProps {
   activeTool: ToolId;
@@ -49,6 +63,20 @@ interface AppShellProps {
   itemListPatches: Map<string, TextPatch>;
   entityPatches: Map<string, TextPatch>;
   entityDeploadPatches?: Map<string, TextPatch>;
+  spkXmlPatches?: Map<string, TextPatch>;
+  spkDeploadPatches?: Map<string, TextPatch>;
+  spkWorkspaceSourceSpkPath?: string | null;
+  spkDeploadStatus?: SpkWorkspaceDeploadStatusReport | null;
+  hasOpenSpkXmlPatchesForExport?: boolean;
+  pendingSpkXmlPatchCount?: number;
+  spkSourceMatchesSelected?: boolean;
+  onSelectSpkWorkspaceSourceSpk?: () => void;
+  onSpkWorkspaceSourceSpkPathChange?: (path: string | null) => void;
+  onConfirmSpkWorkspaceExport?: (
+    outputPath: string,
+    deploadInput: SpkSoundDeploadInput | null,
+  ) => Promise<SpkCombinedExportResult>;
+  onPreviewSpkSoundDepload?: (input: SpkSoundDeploadInput) => Promise<PrepareSpkSoundDeploadReport | null>;
   itemAssignmentState: ItemAssignmentState;
   canAssignLists: boolean;
   itemHidKey: string | null;
@@ -74,6 +102,16 @@ interface AppShellProps {
   settingsDraft: string;
   outputFolderDraft: string;
   itemOriginalsRootDraft: string;
+  localizationOriginalFileDraft: string;
+  localizationPackToolDraft: string;
+  localizationIdStartDraft: string;
+  enableSpkCoverageToolDraft: boolean;
+  showSpkCoverageTool: boolean;
+  localizationIndex: LocalizationIndex | null;
+  localizationIndexError: string | null;
+  customEntriesLoadError: string | null;
+  localizationPendingEntries: Map<string, LocalizationPendingEntry>;
+  savedCustomEntries: Map<string, CustomLocalizationEntry>;
   entityLibraryPackToolDraft: string;
   deploadPackToolDraft: string;
   settingsStatus: ValidationEntry | null;
@@ -93,6 +131,16 @@ interface AppShellProps {
   entitySelectedEntityIndex: number | null;
   entityIsLoadingIndex: boolean;
   entityIndexError: string | null;
+  spkSelectedFileId: string | null;
+  spkSelectedObjectIndex: number | null;
+  spkDocument: XmlDocumentIndex | null;
+  spkIsLoadingIndex: boolean;
+  spkIndexError: string | null;
+  onSelectSpkObject: (objectIndex: number) => void;
+  onSpkFieldCommit: (field: SpkXmlFieldEntry, newValue: string) => void;
+  canSaveSpk: boolean;
+  onSaveSpkXml: () => void;
+  onSpkConverterXmlSaved?: (savedPath: string) => void;
   entityWorkspaceFiles: WorkspaceFile[];
   onSelectEntity: (entryIndex: number) => void;
   onEntityAttributeCommit: (
@@ -108,6 +156,7 @@ interface AppShellProps {
   entityLinkedItemFileName: string | null;
   entityLinkedWeaponParamFileName: string | null;
   entityLinkedModelFileName: string | null;
+  entityLinkedSpkFileName: string | null;
   entityTemplates: EntityTemplateEntry[];
   selectedEntityTemplateIds: string[];
   isEntityTemplatePickerOpen: boolean;
@@ -154,6 +203,12 @@ interface AppShellProps {
   onSettingsDraftChange: (value: string) => void;
   onOutputFolderDraftChange: (value: string) => void;
   onItemOriginalsRootDraftChange: (value: string) => void;
+  onLocalizationOriginalFileDraftChange: (value: string) => void;
+  onLocalizationPackToolDraftChange: (value: string) => void;
+  onLocalizationIdStartDraftChange: (value: string) => void;
+  onEnableSpkCoverageToolDraftChange: (value: boolean) => void;
+  onBrowseLocalizationOriginalFilePath: () => void;
+  onBrowseLocalizationPackToolPath: () => void;
   onBrowseItemOriginalsRootPath: () => void;
   onEntityLibraryPackToolDraftChange: (value: string) => void;
   onDeploadPackToolDraftChange: (value: string) => void;
@@ -171,6 +226,10 @@ interface AppShellProps {
   onGenerateArchetypeUuid: () => void;
   onLinkWeaponParam: () => void;
   linkedWeaponParamFileName: string | null;
+  onApplyItemLocalizationCustomText: (
+    objectName: ItemLocalizationObjectName,
+    text: string,
+  ) => void | Promise<void>;
   onOpenCategoryPicker: () => void;
   onCloseCategoryPicker: () => void;
   onSelectCategoryTemplate: (templateId: string) => void;
@@ -193,12 +252,14 @@ interface AppShellProps {
   isValidatingItemPackSources: boolean;
   hasOpenItemPatches: boolean;
   canPackItem: boolean;
+  itemPackLocalizationHint: string | null;
   itemWorkspaceFiles: WorkspaceFile[];
   itemPackSelectedFilePath: string | null;
   onSelectItemPackFile: (filePath: string) => void;
   onOpenItemPackPicker: () => void;
   onCloseItemPackPicker: () => void;
   onPackItemLibraries: () => void;
+  onAppendLog: (entry: LogEntry) => void;
 }
 
 export function AppShell({
@@ -216,6 +277,17 @@ export function AppShell({
   itemListPatches,
   entityPatches,
   entityDeploadPatches,
+  spkXmlPatches,
+  spkDeploadPatches,
+  spkWorkspaceSourceSpkPath,
+  spkDeploadStatus,
+  hasOpenSpkXmlPatchesForExport,
+  pendingSpkXmlPatchCount,
+  spkSourceMatchesSelected,
+  onSelectSpkWorkspaceSourceSpk,
+  onSpkWorkspaceSourceSpkPathChange,
+  onConfirmSpkWorkspaceExport,
+  onPreviewSpkSoundDepload,
   itemAssignmentState,
   canAssignLists,
   itemHidKey,
@@ -241,6 +313,16 @@ export function AppShell({
   settingsDraft,
   outputFolderDraft,
   itemOriginalsRootDraft,
+  localizationOriginalFileDraft,
+  localizationPackToolDraft,
+  localizationIdStartDraft,
+  enableSpkCoverageToolDraft,
+  showSpkCoverageTool,
+  localizationIndex,
+  localizationIndexError,
+  customEntriesLoadError,
+  localizationPendingEntries,
+  savedCustomEntries,
   entityLibraryPackToolDraft,
   deploadPackToolDraft,
   settingsStatus,
@@ -260,6 +342,16 @@ export function AppShell({
   entitySelectedEntityIndex,
   entityIsLoadingIndex,
   entityIndexError,
+  spkSelectedFileId,
+  spkSelectedObjectIndex,
+  spkDocument,
+  spkIsLoadingIndex,
+  spkIndexError,
+  onSelectSpkObject,
+  onSpkFieldCommit,
+  canSaveSpk,
+  onSaveSpkXml,
+  onSpkConverterXmlSaved,
   entityWorkspaceFiles,
   onSelectEntity,
   onEntityAttributeCommit,
@@ -267,6 +359,7 @@ export function AppShell({
   entityLinkedItemFileName,
   entityLinkedWeaponParamFileName,
   entityLinkedModelFileName,
+  entityLinkedSpkFileName,
   entityTemplates,
   selectedEntityTemplateIds,
   isEntityTemplatePickerOpen,
@@ -313,6 +406,12 @@ export function AppShell({
   onSettingsDraftChange,
   onOutputFolderDraftChange,
   onItemOriginalsRootDraftChange,
+  onLocalizationOriginalFileDraftChange,
+  onLocalizationPackToolDraftChange,
+  onLocalizationIdStartDraftChange,
+  onEnableSpkCoverageToolDraftChange,
+  onBrowseLocalizationOriginalFilePath,
+  onBrowseLocalizationPackToolPath,
   onBrowseItemOriginalsRootPath,
   onEntityLibraryPackToolDraftChange,
   onDeploadPackToolDraftChange,
@@ -330,6 +429,7 @@ export function AppShell({
   onGenerateArchetypeUuid,
   onLinkWeaponParam,
   linkedWeaponParamFileName,
+  onApplyItemLocalizationCustomText,
   onOpenCategoryPicker,
   onCloseCategoryPicker,
   onSelectCategoryTemplate,
@@ -352,23 +452,36 @@ export function AppShell({
   isValidatingItemPackSources,
   hasOpenItemPatches,
   canPackItem,
+  itemPackLocalizationHint,
   itemWorkspaceFiles,
   itemPackSelectedFilePath,
   onSelectItemPackFile,
   onOpenItemPackPicker,
   onCloseItemPackPicker,
   onPackItemLibraries,
+  onAppendLog,
 }: AppShellProps) {
+  const isStandaloneSpkCoverageTool = activeTool === "spk-coverage";
   const activeSelectedFileId =
-    activeTool === "weapon-xml"
-      ? weaponSelectedFileId
-      : activeTool === "entity-library"
-        ? entitySelectedFileId
-        : itemSelectedFileId;
+    isStandaloneSpkCoverageTool
+      ? null
+      : activeTool === "spk-xml"
+        ? spkSelectedFileId
+        : activeTool === "weapon-xml"
+        ? weaponSelectedFileId
+        : activeTool === "entity-library"
+          ? entitySelectedFileId
+          : itemSelectedFileId;
   const weaponSelectedFile = files.find((file) => file.id === weaponSelectedFileId) ?? null;
   const itemSelectedFile = files.find((file) => file.id === itemSelectedFileId) ?? null;
   const entitySelectedFile = files.find((file) => file.id === entitySelectedFileId) ?? null;
   const explorerFiles = useMemo(() => {
+    if (isStandaloneSpkCoverageTool) {
+      return [];
+    }
+    if (activeTool === "spk-xml") {
+      return files.filter(isSpkWorkspaceFile);
+    }
     if (activeTool === "item-xml") {
       return files.filter(isItemWorkspaceFile);
     }
@@ -381,25 +494,33 @@ export function AppShell({
     return files;
   }, [activeTool, files]);
   const unsavedFilePaths = useMemo(
-    () => collectPendingPatchFilePaths(patches, itemPatches, entityPatches),
-    [patches, itemPatches, entityPatches],
+    () => collectPendingPatchFilePaths(patches, itemPatches, entityPatches, spkXmlPatches ?? new Map()),
+    [patches, itemPatches, entityPatches, spkXmlPatches],
   );
   const itemFileCount = useMemo(() => files.filter(isItemWorkspaceFile).length, [files]);
   const entityFileCount = entityWorkspaceFiles.length;
   const activeFilePath =
-    activeTool === "item-xml"
-      ? (itemDocument?.path ?? itemSelectedFile?.path ?? null)
-      : activeTool === "entity-library"
-        ? (entityDocument?.path ?? entitySelectedFile?.path ?? null)
-        : (weaponDocument?.path ?? weaponSelectedFile?.path ?? null);
+    isStandaloneSpkCoverageTool
+      ? null
+      : activeTool === "spk-xml"
+        ? (spkDocument?.path ?? files.find((file) => file.id === spkSelectedFileId)?.path ?? null)
+        : activeTool === "item-xml"
+        ? (itemDocument?.path ?? itemSelectedFile?.path ?? null)
+        : activeTool === "entity-library"
+          ? (entityDocument?.path ?? entitySelectedFile?.path ?? null)
+          : (weaponDocument?.path ?? weaponSelectedFile?.path ?? null);
   const explorerEmptyMessage =
-    activeTool === "item-xml"
-      ? "No item XML files in workspace"
-      : activeTool === "entity-library"
-        ? "No Entity Library files in workspace"
-        : activeTool === "weapon-xml"
-          ? "No weapon parameter XML files in workspace"
-          : undefined;
+    activeTool === "spk-xml"
+      ? "No SPK XML files in workspace"
+      : activeTool === "spk-coverage"
+        ? "Select a scan folder in the main panel."
+      : activeTool === "item-xml"
+        ? "No item XML files in workspace"
+        : activeTool === "entity-library"
+          ? "No Entity Library files in workspace"
+          : activeTool === "weapon-xml"
+            ? "No weapon parameter XML files in workspace"
+            : undefined;
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const [isHasherOpen, setIsHasherOpen] = useState(false);
   const [isUuidGeneratorOpen, setIsUuidGeneratorOpen] = useState(false);
@@ -440,15 +561,23 @@ export function AppShell({
 
       <main
         className={
-          activeTool === "item-xml"
-            ? "workspace workspace-item-tool"
-            : activeTool === "entity-library"
-              ? "workspace workspace-entity-tool"
-              : "workspace"
+          activeTool === "spk-xml"
+            ? "workspace workspace-spk-tool"
+            : activeTool === "spk-coverage"
+              ? "workspace workspace-spk-coverage-tool"
+            : activeTool === "item-xml"
+              ? "workspace workspace-item-tool"
+              : activeTool === "entity-library"
+                ? "workspace workspace-entity-tool"
+                : "workspace"
         }
       >
         <aside className="left-rail">
-          <ToolRail activeTool={activeTool} onSelectTool={onSelectTool} />
+          <ToolRail
+            activeTool={activeTool}
+            showSpkCoverageTool={showSpkCoverageTool}
+            onSelectTool={onSelectTool}
+          />
           <ProjectExplorer
             workspaceRoot={workspaceRoot}
             files={explorerFiles}
@@ -524,6 +653,7 @@ export function AppShell({
             isValidatingItemPackSources={isValidatingItemPackSources}
             hasOpenItemPatches={hasOpenItemPatches}
             canPackItem={canPackItem}
+            itemPackLocalizationHint={itemPackLocalizationHint}
             itemWorkspaceFiles={itemWorkspaceFiles}
             itemPackSelectedFilePath={itemPackSelectedFilePath}
             onSelectItemPackFile={onSelectItemPackFile}
@@ -532,6 +662,37 @@ export function AppShell({
             onPackItemLibraries={onPackItemLibraries}
           />
         ) : null}
+
+        <div className={activeTool === "spk-xml" ? undefined : "tool-panel-hidden"}>
+          <SpkXmlTool
+            onAppendLog={onAppendLog}
+            selectedFile={files.find((file) => file.id === spkSelectedFileId) ?? null}
+            document={spkDocument}
+            isLoadingIndex={spkIsLoadingIndex}
+            indexError={spkIndexError}
+            selectedObjectIndex={spkSelectedObjectIndex}
+            onSelectObject={onSelectSpkObject}
+            canSaveSpk={canSaveSpk}
+            onSaveSpkXml={onSaveSpkXml}
+            onSpkConverterXmlSaved={onSpkConverterXmlSaved}
+            isWorkspaceSaving={isSaving}
+            workspaceRoot={workspaceRoot}
+            spkWorkspaceSourceSpkPath={spkWorkspaceSourceSpkPath ?? null}
+            onSelectSpkWorkspaceSourceSpk={onSelectSpkWorkspaceSourceSpk}
+            onSpkWorkspaceSourceSpkPathChange={onSpkWorkspaceSourceSpkPathChange}
+            hasOpenSpkXmlPatchesForExport={hasOpenSpkXmlPatchesForExport ?? false}
+            pendingSpkXmlPatchCount={pendingSpkXmlPatchCount ?? 0}
+            spkSourceMatchesSelected={spkSourceMatchesSelected ?? false}
+            spkDeploadStatus={spkDeploadStatus ?? null}
+            spkDeploadPatches={spkDeploadPatches ?? EMPTY_PATCHES}
+            onConfirmSpkWorkspaceExport={onConfirmSpkWorkspaceExport}
+            onPreviewSpkSoundDepload={onPreviewSpkSoundDepload}
+          />
+        </div>
+
+        <div className={activeTool === "spk-coverage" ? undefined : "tool-panel-hidden"}>
+          <SpkCoverageTool onAppendLog={onAppendLog} />
+        </div>
 
         {activeTool === "entity-library" ? (
           <EntityLibraryTool
@@ -599,13 +760,39 @@ export function AppShell({
               patches={itemPatches}
               isLoadingIndex={itemIsLoadingIndex}
               indexError={itemIndexError}
+              localizationIndex={localizationIndex}
+              localizationIndexError={localizationIndexError}
+              customEntriesLoadError={customEntriesLoadError}
+              savedCustomEntries={savedCustomEntries}
+              localizationPendingEntries={localizationPendingEntries}
               onFieldChange={onItemFieldChange}
               onFieldCommit={onItemFieldCommit}
               onGenerateArchetypeUuid={onGenerateArchetypeUuid}
               onLinkWeaponParam={onLinkWeaponParam}
               linkedWeaponParamFileName={linkedWeaponParamFileName}
+              onApplyItemLocalizationCustomText={onApplyItemLocalizationCustomText}
             />
-          ) : (
+          ) : activeTool === "spk-xml" ? (
+            <SpkPropertyInspector
+              selectedFile={files.find((file) => file.id === spkSelectedFileId) ?? null}
+              document={spkDocument}
+              selectedObjectIndex={spkSelectedObjectIndex}
+              isLoadingIndex={spkIsLoadingIndex}
+              indexError={spkIndexError}
+              spkXmlPatches={spkXmlPatches ?? EMPTY_PATCHES}
+              onSelectObject={onSelectSpkObject}
+              onFieldCommit={onSpkFieldCommit}
+            />
+          ) : activeTool === "spk-coverage" ? (
+            <div className="spk-inspector-placeholder">
+              <strong>SPK Coverage Testing</strong>
+              <p>No inspector fields</p>
+              <span>
+                Select a scan folder in the main panel, run a corpus scan, and review per-file diagnostics
+                there.
+              </span>
+            </div>
+          ) : activeTool === "entity-library" ? (
             <EntityPropertyInspector
               selectedFile={entitySelectedFile}
               document={entityDocument}
@@ -617,10 +804,16 @@ export function AppShell({
               entityLinkedItemFileName={entityLinkedItemFileName}
               entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
               entityLinkedModelFileName={entityLinkedModelFileName}
+              entityLinkedSpkFileName={entityLinkedSpkFileName}
               onSelectEntity={onSelectEntity}
               onAttributeCommit={onEntityAttributeCommit}
               onEntityLink={onEntityLink}
             />
+          ) : (
+            <div className="entity-inspector-placeholder">
+              <strong>Inspector</strong>
+              <p>No tool selected</p>
+            </div>
           )}
         </aside>
       </main>
@@ -629,23 +822,41 @@ export function AppShell({
         logs={logs}
         validations={validations}
         patches={
-          activeTool === "item-xml"
-            ? itemPatches
-            : activeTool === "entity-library"
-              ? entityPatches
-              : patches
+          isStandaloneSpkCoverageTool
+            ? EMPTY_PATCHES
+            : activeTool === "spk-xml"
+              ? (spkXmlPatches ?? EMPTY_PATCHES)
+            : activeTool === "item-xml"
+              ? itemPatches
+              : activeTool === "entity-library"
+                ? entityPatches
+                : patches
         }
         assignmentPatches={activeTool === "item-xml" ? itemListPatches : undefined}
+        localizationPendingEntries={
+          activeTool === "item-xml" ? localizationPendingEntries : undefined
+        }
         entityDeploadPatches={
-          activeTool === "entity-library" ? entityDeploadPatches : undefined
+          activeTool === "entity-library"
+            ? entityDeploadPatches
+            : activeTool === "spk-xml"
+              ? spkDeploadPatches
+              : undefined
+        }
+        entityDeploadDiffTitle={
+          activeTool === "spk-xml" ? "SPK Depload Diff" : "Entity Depload Diff"
         }
         activeFilePath={activeFilePath}
         diffTitle={
-          activeTool === "item-xml"
-            ? "Item Diff"
-            : activeTool === "entity-library"
-              ? "Entity Diff"
-              : "Diff"
+          activeTool === "spk-xml"
+            ? "SPK XML Diff"
+            : activeTool === "spk-coverage"
+              ? "SPK Coverage"
+            : activeTool === "item-xml"
+              ? "Item Diff"
+              : activeTool === "entity-library"
+                ? "Entity Diff"
+                : "Diff"
         }
       />
       <ItemCategoryPickerModal
@@ -685,7 +896,7 @@ export function AppShell({
             <div className="template-modal-header">
               <div>
                 <h2 id="settings-modal-title">Settings</h2>
-                <span>Packing tools, item original folder, and pack output</span>
+                <span>Packing tools, localization, item original folder, and pack output</span>
               </div>
               <button onClick={onCloseSettings} disabled={isSavingSettings}>
                 Close
@@ -742,6 +953,53 @@ export function AppShell({
                 </div>
               </label>
               <label className="settings-field">
+                <span>Localization Original File</span>
+                <div className="settings-path-row">
+                  <input
+                    className="settings-path-input"
+                    value={localizationOriginalFileDraft}
+                    onChange={(event) => onLocalizationOriginalFileDraftChange(event.target.value)}
+                    placeholder="E:\\...\\main_english.xml"
+                    spellCheck={false}
+                    disabled={isSavingSettings}
+                  />
+                  <button onClick={onBrowseLocalizationOriginalFilePath} disabled={isSavingSettings}>
+                    Browse
+                  </button>
+                </div>
+              </label>
+              <label className="settings-field">
+                <span>Localization Pack Tool</span>
+                <div className="settings-path-row">
+                  <input
+                    className="settings-path-input"
+                    value={localizationPackToolDraft}
+                    onChange={(event) => onLocalizationPackToolDraftChange(event.target.value)}
+                    placeholder="E:\\...\\DRAG&DROP_ANY_ON_ME.bat"
+                    spellCheck={false}
+                    disabled={isSavingSettings}
+                  />
+                  <button onClick={onBrowseLocalizationPackToolPath} disabled={isSavingSettings}>
+                    Browse
+                  </button>
+                </div>
+                <span className="item-inspector-hint">
+                  Path to the drag-and-drop batch file (DRAG&amp;DROP_ANY_ON_ME.bat), not the .exe
+                  directly.
+                </span>
+              </label>
+              <label className="settings-field">
+                <span>Localization ID Start</span>
+                <input
+                  className="settings-path-input"
+                  value={localizationIdStartDraft}
+                  onChange={(event) => onLocalizationIdStartDraftChange(event.target.value)}
+                  placeholder="19001000"
+                  spellCheck={false}
+                  disabled={isSavingSettings}
+                />
+              </label>
+              <label className="settings-field">
                 <span>Item Original Game Folder</span>
                 <div className="settings-path-row">
                   <input
@@ -773,6 +1031,18 @@ export function AppShell({
                   </button>
                 </div>
               </label>
+              <div className="settings-section">
+                <h3>Developer Tools</h3>
+                <label className="settings-field settings-checkbox-field">
+                  <input
+                    type="checkbox"
+                    checked={enableSpkCoverageToolDraft}
+                    onChange={(event) => onEnableSpkCoverageToolDraftChange(event.target.checked)}
+                    disabled={isSavingSettings}
+                  />
+                  <span>Enable SPK Coverage Testing Tool</span>
+                </label>
+              </div>
               {settingsStatus ? (
                 <div className={`template-status ${settingsStatus.status}`}>{settingsStatus.message}</div>
               ) : null}

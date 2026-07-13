@@ -6,6 +6,7 @@ use crate::models::{
     CurveKnot, CurveSummary, HashReference, ValidationMessage, ValidationSeverity,
     XmlDocumentIndex, XmlField, XmlFileKind,
 };
+use crate::spk_xml_index::{index_spk_xml, is_spk_xml_file};
 
 pub fn is_entity_library_xml(source: &str) -> bool {
     let mut s = source
@@ -28,7 +29,9 @@ pub fn classify_xml_file(path: &Path, text_hid_name: Option<&str>) -> XmlFileKin
         .unwrap_or_default();
     let text_name = text_hid_name.unwrap_or_default();
 
-    if name.starts_with("Weapon.Pistols.") || text_name.starts_with("Weapon.Pistols.") {
+    if name.to_ascii_lowercase().ends_with(".spk.xml") {
+        XmlFileKind::SpkXml
+    } else if name.starts_with("Weapon.Pistols.") || text_name.starts_with("Weapon.Pistols.") {
         XmlFileKind::WeaponItem
     } else if name == "Pistol.xml" || text_name == "Pistol" {
         XmlFileKind::Pistol
@@ -48,6 +51,17 @@ pub fn index_xml(path: &Path, source: &str) -> XmlDocumentIndex {
 }
 
 pub fn index_xml_for_save(path: &Path, source: &str) -> XmlDocumentIndex {
+    let display_path = path.to_string_lossy().replace('\\', "/");
+    if is_entity_library_xml(source) {
+        return index_entity_library_document(&display_path, source);
+    }
+    if is_spk_xml_file(path, source) {
+        return index_spk_xml_for_save(&display_path, source);
+    }
+    if is_workspace_depload_file(path) {
+        return index_workspace_depload_for_save(&display_path, source);
+    }
+
     let validate_curves = matches!(
         classify_xml_file(path, None),
         XmlFileKind::WeaponParam | XmlFileKind::Pistol
@@ -59,6 +73,9 @@ fn index_xml_with_options(path: &Path, source: &str, validate_curves: bool) -> X
     let display_path = path.to_string_lossy().replace('\\', "/");
     if is_entity_library_xml(source) {
         return index_entity_library_document(&display_path, source);
+    }
+    if is_spk_xml_file(path, source) {
+        return index_spk_xml_document(&display_path, source);
     }
 
     let mut stack: Vec<String> = Vec::new();
@@ -196,7 +213,6 @@ fn index_xml_with_options(path: &Path, source: &str, validate_curves: bool) -> X
     let hashes = collect_hashes(&display_path, &fields);
     let text_hid_name = find_field_value(&fields, "text_hidName");
     let kind = classify_xml_file(path, text_hid_name.as_deref());
-    let entity_library_index = None;
 
     if validations.is_empty() {
         push_validation(
@@ -215,8 +231,76 @@ fn index_xml_with_options(path: &Path, source: &str, validate_curves: bool) -> X
         curves,
         hashes,
         validations,
-        entity_library_index,
+        entity_library_index: None,
+        spk_xml_index: None,
     }
+}
+
+fn index_spk_xml_document(display_path: &str, source: &str) -> XmlDocumentIndex {
+    let spk_xml_index = index_spk_xml(source);
+    let mut validations = Vec::new();
+
+    if let Some(parse_error) = &spk_xml_index.parse_error {
+        push_validation(
+            &mut validations,
+            display_path,
+            ValidationSeverity::Error,
+            parse_error,
+        );
+    } else if spk_xml_index.object_count == 0 {
+        push_validation(
+            &mut validations,
+            display_path,
+            ValidationSeverity::Warning,
+            "SPK XML contains no objects",
+        );
+    }
+
+    if validations.is_empty() {
+        push_validation(
+            &mut validations,
+            display_path,
+            ValidationSeverity::Ok,
+            "SPK XML index OK",
+        );
+    }
+
+    XmlDocumentIndex {
+        path: display_path.to_string(),
+        kind: XmlFileKind::SpkXml,
+        root_object: None,
+        fields: Vec::new(),
+        curves: Vec::new(),
+        hashes: Vec::new(),
+        validations,
+        entity_library_index: None,
+        spk_xml_index: Some(spk_xml_index),
+    }
+}
+
+fn index_spk_xml_for_save(display_path: &str, source: &str) -> XmlDocumentIndex {
+    let mut index = index_spk_xml_document(display_path, source);
+    index
+        .validations
+        .retain(|message| message.message != "SPK XML index OK");
+    index.validations.extend(crate::spk_xml_index::validate_spk_xml_for_save(
+        source,
+        display_path,
+    ));
+    index
+}
+
+fn is_workspace_depload_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.eq_ignore_ascii_case("windy_city_depload.dat.converted.xml"))
+        .unwrap_or(false)
+}
+
+fn index_workspace_depload_for_save(display_path: &str, source: &str) -> XmlDocumentIndex {
+    let mut index = index_xml_with_options(Path::new(display_path), source, false);
+    index.validations = crate::spk_depload::validate_spk_depload_for_save(source, display_path);
+    index
 }
 
 fn index_entity_library_document(display_path: &str, source: &str) -> XmlDocumentIndex {
@@ -241,6 +325,7 @@ fn index_entity_library_document(display_path: &str, source: &str) -> XmlDocumen
         hashes: Vec::new(),
         validations,
         entity_library_index: Some(entity_library_index),
+        spk_xml_index: None,
     }
 }
 
@@ -548,20 +633,27 @@ mod tests {
 
     #[test]
     fn classifies_libraries_weapons_xml_path() {
-        let path = Path::new("template_library")
-            .join("entity_reference")
+        let path = Path::new("..")
+            .join("docs")
+            .join("New Feature II")
+            .join("Reference Files")
+            .join("Packing Structure (Example)")
+            .join("libraries")
             .join("Weapons.xml");
-        let source = fs::read_to_string(&path).expect("entity reference Weapons.xml fixture");
+        let source = fs::read_to_string(&path).expect("packing example Weapons.xml fixture");
         let index = index_xml(&path, &source);
         assert_eq!(index.kind, XmlFileKind::EntityLibrary);
     }
 
     #[test]
     fn classifies_full_original_weapons_xml() {
-        let path = Path::new("template_library")
-            .join("entity_reference")
+        let path = Path::new("..")
+            .join("docs")
+            .join("New Feature II")
+            .join("Reference Files")
+            .join("Full Original Weapon.xml (Reference)")
             .join("Weapons.xml");
-        let source = fs::read_to_string(&path).expect("entity reference Weapons.xml fixture");
+        let source = fs::read_to_string(&path).expect("full original Weapons.xml fixture");
         let index = index_xml(&path, &source);
         assert_eq!(index.kind, XmlFileKind::EntityLibrary);
     }
@@ -574,6 +666,25 @@ mod tests {
         let index = index_xml(Path::new("weapon/Weapon.Pistols.Test.xml"), source);
         assert_eq!(index.kind, XmlFileKind::WeaponItem);
         assert!(!is_entity_library_xml(source));
+    }
+
+    #[test]
+    fn classifies_spk_xml_by_filename_and_root() {
+        let path = Path::new("0004ea64.spk.xml");
+        assert_eq!(classify_xml_file(path, None), XmlFileKind::SpkXml);
+        let source = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../docs/SPK-XML_Tool/references/0004ea64.spk.xml"),
+        )
+        .expect("reference SPK XML");
+        let index = index_xml(path, &source);
+        assert_eq!(index.kind, XmlFileKind::SpkXml);
+        let spk_index = index
+            .spk_xml_index
+            .as_ref()
+            .expect("spk_xml_index should be populated");
+        assert!(spk_index.object_count > 0);
+        assert_eq!(spk_index.objects.len(), spk_index.object_count);
     }
 
     #[test]

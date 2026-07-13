@@ -6,6 +6,23 @@
 //! - Keine stillen Korrekturen bei ungültigen Werten.
 //! - `disEntityId` wird nur als spaced u16 (`AA BB`) validiert, nicht aus UID abgeleitet.
 
+/// Converts an 8-character SPK id (e.g. `003A9714`) to EntityLibrary sound-byte order
+/// with reversed byte groups (e.g. `14 97 3A 00`).
+pub fn format_spk_id_to_entity_sound_bytes(value: &str) -> Result<String, &'static str> {
+    let trimmed = value.trim();
+    if !is_valid_compact_u32_hex(trimmed) {
+        return Err("invalid compact u32 hex");
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    Ok(format!(
+        "{} {} {} {}",
+        &upper[6..8],
+        &upper[4..6],
+        &upper[2..4],
+        &upper[0..2]
+    ))
+}
+
 pub fn format_compact_hex_to_spaced_bytes(value: &str) -> Result<String, &'static str> {
     let trimmed = value.trim();
     if !is_valid_compact_u32_hex(trimmed) {
@@ -86,8 +103,9 @@ mod tests {
 
     use super::{
         find_next_free_dis_entity_id, format_compact_hex_to_spaced_bytes,
-        format_spaced_bytes_to_compact_hex, format_spaced_u16, is_valid_compact_u32_hex,
-        is_valid_spaced_u16_hex, is_valid_spaced_u32_hex, normalize_spaced_hex,
+        format_spaced_bytes_to_compact_hex, format_spk_id_to_entity_sound_bytes,
+        format_spaced_u16, is_valid_compact_u32_hex, is_valid_spaced_u16_hex,
+        is_valid_spaced_u32_hex, normalize_spaced_hex,
     };
 
     #[test]
@@ -201,6 +219,32 @@ mod tests {
         assert_eq!(format_spaced_u16(0x00, 0x01), "00 01");
         assert_eq!(format_spaced_u16(0xE9, 0x05), "E9 05");
         assert_eq!(format_spaced_u16(0xFF, 0xFE), "FF FE");
+    }
+
+    #[test]
+    fn spk_id_converts_to_entity_sound_bytes_with_reversed_byte_order() {
+        assert_eq!(
+            format_spk_id_to_entity_sound_bytes("0004EA64").unwrap(),
+            "64 EA 04 00"
+        );
+        assert_eq!(
+            format_spk_id_to_entity_sound_bytes("003a9714").unwrap(),
+            "14 97 3A 00"
+        );
+        assert_eq!(
+            format_spk_id_to_entity_sound_bytes("ABCDEF12").unwrap(),
+            "12 EF CD AB"
+        );
+    }
+
+    #[test]
+    fn spk_id_entity_sound_bytes_rejects_invalid_input() {
+        for value in ["sound", "1234567", "123456789", "9G345678"] {
+            assert!(
+                format_spk_id_to_entity_sound_bytes(value).is_err(),
+                "expected error for: {value}"
+            );
+        }
     }
 
     #[test]

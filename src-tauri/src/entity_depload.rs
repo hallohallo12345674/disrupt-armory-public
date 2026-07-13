@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -6,9 +6,10 @@ use crate::entity_depload_format::{
     format_depload_unknown_id, spaced_bytes_to_depload_id, spaced_uid_to_depload_id,
 };
 use crate::entity_library::strip_utf8_bom;
+use crate::hash::hash_soundbinary_spk_path;
 use crate::models::{
-    DepLoadChildResource, DepLoadContainerEntry, DepLoadIndex, EntityReferenceEntry,
-    PrepareEntityDepLoadSyncReport, TextPatch,
+    DepLoadChildResource, DepLoadContainerEntry, DeploadContainerInsertResult, DepLoadIndex,
+    EntityReferenceEntry, PrepareEntityDepLoadSyncReport, TextPatch,
 };
 use crate::patcher::apply_patches;
 
@@ -157,8 +158,20 @@ fn build_span_sync_report(
     file_pending: &[TextPatch],
     span_error_label: &str,
 ) -> PrepareEntityDepLoadSyncReport {
-    let disk_span = &disk_source[value_start..value_end];
-    let virtual_span = &virtual_source[value_start..value_end];
+    let virtual_span = if value_end <= virtual_source.len() && value_start <= value_end {
+        &virtual_source[value_start..value_end]
+    } else {
+        return blocking_report(
+            format!("{span_error_label}: virtual span out of bounds"),
+            Vec::new(),
+        );
+    };
+
+    let disk_span = if value_end <= disk_source.len() && value_start <= value_end {
+        &disk_source[value_start..value_end]
+    } else {
+        ""
+    };
 
     if virtual_span == new_unknown {
         return success_report(Vec::new(), Vec::new());
@@ -173,7 +186,11 @@ fn build_span_sync_report(
                 label,
                 value_start,
                 value_end,
-                old_text: disk_span.to_string(),
+                old_text: if disk_span.is_empty() {
+                    virtual_span.to_string()
+                } else {
+                    disk_span.to_string()
+                },
                 new_text: new_unknown,
             }],
             Vec::new(),
@@ -203,6 +220,7 @@ fn resolve_resource_child_for_sync<'a>(
     old_resource_id: &str,
     new_resource_id: &str,
     virtual_source: &str,
+    sound_sync_context: Option<(&str, &str, &str)>,
 ) -> Result<Option<(&'a DepLoadChildResource, &'a DepLoadChildResource)>, String> {
     let old_matches: Vec<usize> = disk_container
         .child_resources
@@ -226,6 +244,14 @@ fn resolve_resource_child_for_sync<'a>(
     }
 
     if old_matches.len() > 1 {
+        if resource_type == "CSoundResource" {
+            if let Some((attr_name, old_spk_id, container_id)) = sound_sync_context {
+                return Err(format!(
+                    "Found {} CSoundResource entries matching old {attr_name} {old_spk_id} (hash {old_resource_id}) in container {container_id}.",
+                    old_matches.len()
+                ));
+            }
+        }
         return Err(format!(
             "Depload sync for {resource_type}: ambiguous matches for id {old_resource_id}."
         ));
@@ -251,6 +277,14 @@ fn resolve_resource_child_for_sync<'a>(
             &virtual_source[virtual_child.id_value_start..virtual_child.id_value_end];
         if virtual_span == new_unknown {
             return Ok(None);
+        }
+    }
+
+    if resource_type == "CSoundResource" {
+        if let Some((attr_name, old_spk_id, container_id)) = sound_sync_context {
+            return Err(format!(
+                "No CSoundResource matching old {attr_name} {old_spk_id} (hash {old_resource_id}) was found in container {container_id}."
+            ));
         }
     }
 
@@ -340,7 +374,7 @@ fn continuation_min_indent(lines: &[&str]) -> usize {
         .unwrap_or(0)
 }
 
-fn normalize_depload_container_block_for_workspace(block: &str) -> String {
+pub fn normalize_depload_container_block_for_workspace(block: &str) -> String {
     let lines: Vec<&str> = block.trim_end().lines().collect();
     if lines.is_empty() {
         return String::new();
@@ -452,14 +486,34 @@ pub fn is_entity_depload_insert_patch(patch: &TextPatch) -> bool {
             .starts_with("insert depload container")
 }
 
+fn extract_virtual_depload_insert_blocks(disk_source: &str, virtual_source: &str) -> Vec<String> {
+    let disk_stripped = strip_utf8_bom(disk_source);
+    let virtual_stripped = strip_utf8_bom(virtual_source);
+    let disk_index = index_entity_depload(disk_stripped);
+    let virtual_index = index_entity_depload(virtual_stripped);
+
+    let disk_ids: HashSet<String> = disk_index
+        .containers
+        .iter()
+        .map(|entry| entry.container_id.to_uppercase())
+        .collect();
+
+    virtual_index
+        .containers
+        .iter()
+        .filter(|entry| !disk_ids.contains(&entry.container_id.to_uppercase()))
+        .map(|entry| virtual_stripped[entry.block_start..entry.block_end].to_string())
+        .collect()
+}
+
 pub fn prepare_depload_container_inserts_with_source(
     workspace_depload_path: &Path,
     uids: &[String],
     pending_depload_patches: &[TextPatch],
     depload_source: &str,
-) -> Result<Vec<TextPatch>, String> {
+) -> Result<(Vec<TextPatch>, Vec<DeploadContainerInsertResult>, Vec<String>), String> {
     if uids.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
 
     let file_path_display = normalize_path(workspace_depload_path);
@@ -494,64 +548,145 @@ pub fn prepare_depload_container_inserts_with_source(
         })?
     };
 
-    let mut existing_ids: HashSet<String> = if validation_source.trim().is_empty() {
-        HashSet::new()
+    let disk_index = if disk_source.trim().is_empty() {
+        DepLoadIndex {
+            container_count: 0,
+            containers: Vec::new(),
+        }
     } else {
-        index_entity_depload(&validation_source)
-            .containers
-            .into_iter()
-            .map(|entry| entry.container_id.to_uppercase())
-            .collect()
+        index_entity_depload(&disk_source)
     };
 
+    let virtual_index = if validation_source.trim().is_empty() {
+        DepLoadIndex {
+            container_count: 0,
+            containers: Vec::new(),
+        }
+    } else {
+        index_entity_depload(&validation_source)
+    };
+
+    let mut container_id_counts: HashMap<String, usize> = HashMap::new();
+    for entry in &virtual_index.containers {
+        *container_id_counts
+            .entry(entry.container_id.to_uppercase())
+            .or_insert(0) += 1;
+    }
+    if container_id_counts.values().any(|count| *count > 1) {
+        return Err(
+            "ambiguous workspace Depload container id; refusing unsafe container insert".to_string(),
+        );
+    }
+
+    let disk_ids: HashSet<String> = disk_index
+        .containers
+        .iter()
+        .map(|entry| entry.container_id.to_uppercase())
+        .collect();
+    let virtual_ids: HashSet<String> = virtual_index
+        .containers
+        .iter()
+        .map(|entry| entry.container_id.to_uppercase())
+        .collect();
+
     let mut new_blocks = Vec::new();
+    let mut warnings = Vec::new();
+    let mut uid_results = Vec::new();
     for uid in uids {
         let depload_id = spaced_uid_to_depload_id(uid.trim()).ok_or_else(|| {
             format!("invalid EntityReference UID for depload insert: {uid}")
         })?;
-        if existing_ids.contains(&depload_id) {
+        let normalized_id = depload_id.to_uppercase();
+
+        if disk_ids.contains(&normalized_id) {
+            uid_results.push(DeploadContainerInsertResult {
+                uid: uid.clone(),
+                container_id: depload_id.clone(),
+                status: "already_present".to_string(),
+            });
             continue;
         }
-        let blocks = extract_container_blocks_for_uids(depload_source, &[uid.clone()])?;
-        new_blocks.extend(blocks);
-        existing_ids.insert(depload_id);
+
+        if virtual_ids.contains(&normalized_id) {
+            uid_results.push(DeploadContainerInsertResult {
+                uid: uid.clone(),
+                container_id: depload_id.clone(),
+                status: "already_pending".to_string(),
+            });
+            continue;
+        }
+
+        match extract_container_blocks_for_uids(depload_source, std::slice::from_ref(uid)) {
+            Ok(blocks) => {
+                new_blocks.extend(blocks);
+                uid_results.push(DeploadContainerInsertResult {
+                    uid: uid.clone(),
+                    container_id: depload_id.clone(),
+                    status: "inserted".to_string(),
+                });
+            }
+            Err(message) => {
+                uid_results.push(DeploadContainerInsertResult {
+                    uid: uid.clone(),
+                    container_id: depload_id.clone(),
+                    status: "missing_reference".to_string(),
+                });
+                warnings.push(format!(
+                    "No Depload reference container for entity UID {uid} (expected id {depload_id}): {message}"
+                ));
+            }
+        }
     }
 
-    if new_blocks.is_empty() {
-        return Ok(Vec::new());
+    let existing_virtual_blocks = if file_pending.is_empty() {
+        Vec::new()
+    } else {
+        extract_virtual_depload_insert_blocks(&disk_source, &validation_source)
+    };
+
+    let mut all_blocks = existing_virtual_blocks;
+    all_blocks.extend(
+        new_blocks
+            .iter()
+            .map(|block| normalize_depload_container_block_for_workspace(block)),
+    );
+
+    if all_blocks.is_empty() {
+        return Ok((Vec::new(), uid_results, warnings));
     }
 
     if validation_source.trim().is_empty() {
-        let content = build_workspace_depload_xml(&new_blocks);
-        return Ok(vec![TextPatch {
-            file_path: file_path_display,
-            label: format!("insert depload container(s) ({})", new_blocks.len()),
-            value_start: 0,
-            value_end: 0,
-            old_text: String::new(),
-            new_text: content,
-        }]);
+        let content = build_workspace_depload_xml(&all_blocks);
+        return Ok((
+            vec![TextPatch {
+                file_path: file_path_display,
+                label: format!("insert depload container(s) ({})", all_blocks.len()),
+                value_start: 0,
+                value_end: 0,
+                old_text: String::new(),
+                new_text: content,
+            }],
+            uid_results,
+            warnings,
+        ));
     }
 
     let insert_position = find_depload_append_position(&disk_source)?;
     let separator = depload_insert_separator(&disk_source, insert_position);
-    let new_text = format!(
-        "{separator}{}\n",
-        new_blocks
-            .iter()
-            .map(|block| normalize_depload_container_block_for_workspace(block))
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    );
+    let new_text = format!("{separator}{}\n", all_blocks.join("\n\n"));
 
-    Ok(vec![TextPatch {
-        file_path: file_path_display,
-        label: format!("insert depload container(s) ({})", new_blocks.len()),
-        value_start: insert_position,
-        value_end: insert_position,
-        old_text: String::new(),
-        new_text,
-    }])
+    Ok((
+        vec![TextPatch {
+            file_path: file_path_display,
+            label: format!("insert depload container(s) ({})", all_blocks.len()),
+            value_start: insert_position,
+            value_end: insert_position,
+            old_text: String::new(),
+            new_text,
+        }],
+        uid_results,
+        warnings,
+    ))
 }
 
 pub fn prepare_depload_container_inserts(
@@ -565,6 +700,7 @@ pub fn prepare_depload_container_inserts(
         pending_depload_patches,
         ENTITY_DEPLOAD_SOURCE_XML,
     )
+    .map(|(patches, _, _)| patches)
 }
 
 /// Phase 2 workspace depload sync: reads only the workspace companion file, never
@@ -671,25 +807,59 @@ pub fn prepare_entity_depload_sync(
         None => return no_mapping_report(attr_name),
     };
 
-    let old_resource_id = match spaced_bytes_to_depload_id(trimmed_old) {
-        Some(id) => id,
-        None => {
-            let error = format!("Invalid old value for {attr_name}: {trimmed_old}");
-            return blocking_report(error, Vec::new());
-        }
-    };
-
-    let new_resource_id = match spaced_bytes_to_depload_id(trimmed_new) {
-        Some(id) => id,
-        None => {
-            let error = format!("Invalid new value for {attr_name}: {trimmed_new}");
-            return blocking_report(error, Vec::new());
-        }
-    };
+    let is_sound = is_entity_sound_spk_id_attribute(attr_name);
+    let (old_resource_id, new_resource_id, old_spk_id, new_spk_id) =
+        if is_sound {
+            let old_spk = match spaced_bytes_to_depload_id(trimmed_old) {
+                Some(id) => id,
+                None => {
+                    let error = format!("Invalid old value for {attr_name}: {trimmed_old}");
+                    return blocking_report(error, Vec::new());
+                }
+            };
+            let new_spk = match spaced_bytes_to_depload_id(trimmed_new) {
+                Some(id) => id,
+                None => {
+                    let error = format!("Invalid new value for {attr_name}: {trimmed_new}");
+                    return blocking_report(error, Vec::new());
+                }
+            };
+            let old_hash = match entity_sound_bytes_to_resource_hash(trimmed_old) {
+                Ok(hash) => hash,
+                Err(error) => return blocking_report(error, Vec::new()),
+            };
+            let new_hash = match entity_sound_bytes_to_resource_hash(trimmed_new) {
+                Ok(hash) => hash,
+                Err(error) => return blocking_report(error, Vec::new()),
+            };
+            (old_hash, new_hash, old_spk, new_spk)
+        } else {
+            let old_id = match spaced_bytes_to_depload_id(trimmed_old) {
+                Some(id) => id,
+                None => {
+                    let error = format!("Invalid old value for {attr_name}: {trimmed_old}");
+                    return blocking_report(error, Vec::new());
+                }
+            };
+            let new_id = match spaced_bytes_to_depload_id(trimmed_new) {
+                Some(id) => id,
+                None => {
+                    let error = format!("Invalid new value for {attr_name}: {trimmed_new}");
+                    return blocking_report(error, Vec::new());
+                }
+            };
+            (old_id.clone(), new_id.clone(), old_id, new_id)
+        };
 
     let disk_container = match find_disk_container(&disk_index, container) {
         Some(entry) => entry,
         None => container,
+    };
+
+    let sound_sync_context = if is_sound {
+        Some((attr_name, old_spk_id.as_str(), depload_id.as_str()))
+    } else {
+        None
     };
 
     let resolved_child = match resolve_resource_child_for_sync(
@@ -699,17 +869,41 @@ pub fn prepare_entity_depload_sync(
         &old_resource_id,
         &new_resource_id,
         &virtual_source,
+        sound_sync_context,
     ) {
         Ok(Some((disk_child, _virtual_child))) => disk_child,
         Ok(None) => return success_report(Vec::new(), Vec::new()),
         Err(error) => return blocking_report(error, Vec::new()),
     };
 
+    if old_resource_id != new_resource_id
+        && container_has_other_resource_id(
+            container,
+            resource_type,
+            &new_resource_id,
+            resolved_child.tag_start,
+        )
+    {
+        return build_child_deletion_sync_report(
+            file_path_display,
+            format!(
+                "depload {resource_type} remove {old_resource_id} (target {new_resource_id} already present)"
+            ),
+            &disk_source,
+            &virtual_source,
+            resolved_child.tag_start,
+            resolved_child.tag_end,
+            &file_pending,
+        );
+    }
+
     let old_unknown = format_depload_unknown_id(&old_resource_id);
     let new_unknown = format_depload_unknown_id(&new_resource_id);
     build_span_sync_report(
         file_path_display,
-        format!("depload {resource_type} {old_resource_id} -> {new_resource_id}"),
+        format!(
+            "depload {resource_type} {old_spk_id} -> {new_spk_id} (hash {old_resource_id} -> {new_resource_id})"
+        ),
         &disk_source,
         &virtual_source,
         resolved_child.id_value_start,
@@ -761,7 +955,35 @@ fn parse_template_entry_index(template_id: &str) -> Result<usize, String> {
         })
 }
 
+const ENTITY_SOUND_SPK_ID_ATTRIBUTE_NAMES: &[&str] = &[
+    "sndFireSound",
+    "sndFireAutomaticModeStartSound",
+    "sndFireAutomaticModeStopSound",
+    "sndFireBulletAdrenalineSound",
+    "sndFireNoAmmoSound",
+    "sndLaserLoopStartSoundId",
+    "sndLaserLoopStopSoundId",
+    "sndOnReloadCurvePushedSound",
+    "sndPickupSound",
+    "sndPressTriggerSound",
+    "sndReloadSound",
+];
+
+pub fn is_entity_sound_spk_id_attribute(attr_name: &str) -> bool {
+    ENTITY_SOUND_SPK_ID_ATTRIBUTE_NAMES.contains(&attr_name)
+}
+
+fn entity_sound_bytes_to_resource_hash(spaced: &str) -> Result<String, String> {
+    let spk_id = spaced_bytes_to_depload_id(spaced.trim())
+        .ok_or_else(|| format!("Invalid sound bytes: {}", spaced.trim()))?;
+    hash_soundbinary_spk_path(&spk_id)
+}
+
 fn map_entity_attr_to_resource_type(attr_name: &str) -> Option<&'static str> {
+    if is_entity_sound_spk_id_attribute(attr_name) {
+        return Some("CSoundResource");
+    }
+
     match attr_name {
         "hidResourceId" => Some("CPhysResource"),
         "fileModel" => Some("CGeometryResource"),
@@ -772,6 +994,75 @@ fn map_entity_attr_to_resource_type(attr_name: &str) -> Option<&'static str> {
         "fileBulletTraceTexture" => Some("CTextureResource"),
         _ => None,
     }
+}
+
+fn container_has_other_resource_id(
+    container: &DepLoadContainerEntry,
+    resource_type: &str,
+    resource_id: &str,
+    exclude_tag_start: usize,
+) -> bool {
+    container.child_resources.iter().any(|child| {
+        child.tag_start != exclude_tag_start
+            && child.resource_type == resource_type
+            && child
+                .resource_id
+                .eq_ignore_ascii_case(resource_id)
+    })
+}
+
+fn expand_child_deletion_span(source: &str, tag_start: usize, tag_end: usize) -> (usize, usize) {
+    let mut end = tag_end;
+    if source[end..].starts_with("\r\n") {
+        end += 2;
+    } else if source.get(end..end + 1) == Some("\n") {
+        end += 1;
+    }
+
+    let mut start = tag_start;
+    while start > 0 && source.as_bytes()[start - 1] != b'\n' {
+        start -= 1;
+    }
+    (start, end)
+}
+
+fn build_child_deletion_sync_report(
+    file_path_display: String,
+    label: String,
+    disk_source: &str,
+    virtual_source: &str,
+    tag_start: usize,
+    tag_end: usize,
+    file_pending: &[TextPatch],
+) -> PrepareEntityDepLoadSyncReport {
+    let (delete_start, delete_end) = expand_child_deletion_span(disk_source, tag_start, tag_end);
+    let disk_span = &disk_source[delete_start..delete_end];
+    let virtual_span = &virtual_source[delete_start..delete_end];
+
+    if virtual_span.is_empty() {
+        return success_report(Vec::new(), Vec::new());
+    }
+
+    if virtual_span == disk_span
+        || span_explained_by_pending_patch(virtual_span, delete_start, delete_end, file_pending)
+    {
+        return success_report(
+            vec![TextPatch {
+                file_path: file_path_display,
+                label,
+                value_start: delete_start,
+                value_end: delete_end,
+                old_text: disk_span.to_string(),
+                new_text: String::new(),
+            }],
+            Vec::new(),
+        );
+    }
+
+    blocking_report(
+        "Child resource deletion span does not match expected tag".to_string(),
+        Vec::new(),
+    )
 }
 
 struct RawContainerEntry {
@@ -872,6 +1163,8 @@ fn parse_child_resources(source: &str, block_start: usize, block_end: usize) -> 
                 children.push(DepLoadChildResource {
                     resource_type: resource_type.to_string(),
                     resource_id,
+                    tag_start,
+                    tag_end,
                     id_value_start,
                     id_value_end,
                 });
@@ -1085,7 +1378,7 @@ mod tests {
         let report = prepare_entity_depload_sync(
             &path,
             "9F BD 06 81",
-            "sndFireSound",
+            "unknownCustomField",
             "64 EA 04 00",
             "00 00 00 00",
             &[],
@@ -1095,6 +1388,433 @@ mod tests {
         assert!(report.no_mapping);
         assert!(report.blocking_error.is_none());
         assert!(report.patches.is_empty());
+    }
+
+    const SOUND_SYNC_FIXTURE: &str = r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\8106BD9F">
+    <CSoundResource ID="__Unknown\AE429E85" />
+    <CSoundResource ID="__Unknown\D7EE0587" />
+    <CSoundResource ID="__Unknown\D36ADF75" />
+  </CBinaryResourceContainer>
+  <CBinaryResourceContainer ID="__Unknown\99999999">
+    <CSoundResource ID="__Unknown\AE429E85" />
+  </CBinaryResourceContainer>
+</root>"#;
+
+    fn sound_sync_temp_path() -> (std::path::PathBuf, std::path::PathBuf) {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "entity_depload_sound_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("depload.xml");
+        fs::write(&path, SOUND_SYNC_FIXTURE).expect("write");
+        (temp_dir, path)
+    }
+
+    #[test]
+    fn snd_fire_sound_reconcile_after_pending_id_update_is_idempotent() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "entity_depload_sound_reconcile_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("depload.xml");
+        let fixture = r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\8106BD9F">
+    <CSoundResource ID="__Unknown\AFB0CED0" />
+  </CBinaryResourceContainer>
+</root>"#;
+        fs::write(&path, fixture).expect("write");
+
+        let first = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "86 C6 04 00",
+            "64 EA 04 00",
+            &[],
+        );
+        assert!(first.blocking_error.is_none(), "{:?}", first.blocking_error);
+        assert_eq!(first.patches.len(), 1);
+        assert_eq!(first.patches[0].new_text, "__Unknown\\AE429E85");
+
+        let second = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "86 C6 04 00",
+            "64 EA 04 00",
+            &first.patches,
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(
+            second.blocking_error.is_none(),
+            "{:?}",
+            second.blocking_error
+        );
+        assert!(second.patches.is_empty());
+    }
+
+    #[test]
+    fn snd_fire_sound_change_produces_sound_resource_patch() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(!report.skipped);
+        assert!(report.blocking_error.is_none());
+        assert_eq!(report.patches.len(), 1);
+        assert_eq!(report.patches[0].new_text, "__Unknown\\CA825D3E");
+    }
+
+    #[test]
+    fn snd_fire_sound_no_op_produces_no_patch() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "64 EA 04 00",
+            &[],
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(report.skipped);
+        assert!(report.patches.is_empty());
+    }
+
+    #[test]
+    fn snd_fire_sound_reedit_chain_supersedes_pending_patch() {
+        let (temp_dir, path) = sound_sync_temp_path();
+
+        let first = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        assert_eq!(first.patches.len(), 1);
+        assert_eq!(first.patches[0].new_text, "__Unknown\\CA825D3E");
+
+        let second = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "56 34 12 00",
+            &first.patches,
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(second.blocking_error.is_none());
+        assert_eq!(second.patches.len(), 1);
+        assert_eq!(second.patches[0].new_text, "__Unknown\\178DA180");
+    }
+
+    #[test]
+    fn snd_fire_sound_target_already_present_removes_old_entry() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let duplicate_fixture = r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\8106BD9F">
+    <CSoundResource ID="__Unknown\AE429E85" />
+    <CSoundResource ID="__Unknown\CA825D3E" />
+  </CBinaryResourceContainer>
+</root>"#;
+        fs::write(&path, duplicate_fixture).expect("write");
+
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        let patched = apply_patches(duplicate_fixture, &report.patches).expect("apply");
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(report.blocking_error.is_none());
+        assert_eq!(report.patches.len(), 1);
+        assert_eq!(report.patches[0].new_text, "");
+        assert_eq!(patched.matches("CA825D3E").count(), 1);
+        assert!(!patched.contains("AE429E85"));
+    }
+
+    #[test]
+    fn snd_fire_sound_missing_old_entry_blocks() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "AA BB CC DD",
+            "14 97 3A 00",
+            &[],
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(report.blocking_error.as_ref().is_some_and(|error| {
+            error.contains("DDCCBBAA") && error.contains("8106BD9F")
+        }));
+        assert!(report.patches.is_empty());
+    }
+
+    #[test]
+    fn snd_fire_sound_does_not_touch_other_weapon_container() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let disk_before = fs::read_to_string(&path).expect("read");
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "FF FF FF FF",
+            "14 97 3A 00",
+            &[],
+        );
+        let disk_after = fs::read_to_string(&path).expect("read");
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(report.blocking_error.is_some());
+        assert_eq!(disk_before, disk_after);
+        assert!(disk_after.contains("__Unknown\\99999999"));
+    }
+
+    #[test]
+    fn two_sound_fields_sync_independently() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let fire_report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        assert_eq!(fire_report.patches.len(), 1);
+
+        let reload_report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndReloadSound",
+            "78 56 34 12",
+            "AA BB CC DD",
+            &fire_report.patches,
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(reload_report.blocking_error.is_none());
+        assert_eq!(reload_report.patches.len(), 1);
+        assert_eq!(reload_report.patches[0].new_text, "__Unknown\\0AD708ED");
+    }
+
+    #[test]
+    fn snd_fire_sound_sync_against_p9mm_fixture() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "entity_depload_p9mm_sound_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("depload.xml");
+        fs::write(&path, P9MM_FIXTURE).expect("write");
+
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(report.blocking_error.is_none());
+        assert_eq!(report.patches.len(), 1);
+        assert_eq!(report.patches[0].new_text, "__Unknown\\CA825D3E");
+    }
+
+    #[test]
+    fn snd_fire_sound_ambiguous_old_hash_blocks() {
+        let (temp_dir, path) = sound_sync_temp_path();
+        let ambiguous_fixture = r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<root>
+  <CBinaryResourceContainer ID="__Unknown\8106BD9F">
+    <CSoundResource ID="__Unknown\AE429E85" />
+    <CSoundResource ID="__Unknown\AE429E85" />
+    <CSoundResource ID="__Unknown\D7EE0587" />
+  </CBinaryResourceContainer>
+</root>"#;
+        fs::write(&path, ambiguous_fixture).expect("write");
+
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(report.blocking_error.as_ref().is_some_and(|error| {
+            error.contains("Found 2 CSoundResource entries matching old sndFireSound 0004EA64")
+        }));
+    }
+
+    #[test]
+    fn snd_fire_sound_reedit_chain_with_hash_ids() {
+        let (temp_dir, path) = sound_sync_temp_path();
+
+        let first = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        assert_eq!(first.patches[0].new_text, "__Unknown\\CA825D3E");
+
+        let second = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "C8 06 00 00",
+            &first.patches,
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(second.blocking_error.is_none());
+        assert_eq!(second.patches.len(), 1);
+        assert_eq!(second.patches[0].new_text, "__Unknown\\3D9893A6");
+    }
+
+    #[test]
+    fn mixed_resources_only_matching_sound_changed() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "entity_depload_mixed_resources_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("depload.xml");
+        fs::write(&path, P9MM_FIXTURE).expect("write");
+        let disk_before = fs::read_to_string(&path).expect("read");
+
+        let report = prepare_entity_depload_sync(
+            &path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &[],
+        );
+        let patched = apply_patches(&disk_before, &report.patches).expect("apply");
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(report.patches.len(), 1);
+        assert_eq!(patched.matches("CA825D3E").count(), 1);
+        assert_eq!(patched.matches("AE429E85").count(), 0);
+        assert_eq!(patched.matches("38D29E40").count(), 1);
+        assert_eq!(patched.matches("EA508500").count(), 1);
+    }
+
+    #[test]
+    fn template_pending_container_allows_sound_sync() {
+        let workspace = std::env::temp_dir().join(format!(
+            "entity_depload_template_sync_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&workspace).expect("mkdir");
+        let depload_path = workspace.join("windy_city_depload.dat.converted.xml");
+        fs::write(
+            &depload_path,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?><root></root>"#,
+        )
+        .expect("write");
+
+        let (insert_patches, _, _) = prepare_depload_container_inserts_with_source(
+            &depload_path,
+            &["9F BD 06 81".to_string()],
+            &[],
+            SOUND_SYNC_FIXTURE,
+        )
+        .expect("prepare insert");
+        assert_eq!(insert_patches.len(), 1);
+
+        let report = prepare_entity_depload_sync(
+            &depload_path,
+            "9F BD 06 81",
+            "sndFireSound",
+            "64 EA 04 00",
+            "14 97 3A 00",
+            &insert_patches,
+        );
+        let _ = fs::remove_dir_all(workspace);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("No workspace Depload container"))
+        );
+        assert!(report.blocking_error.is_none());
+        assert_eq!(report.patches.len(), 1);
+        assert_eq!(report.patches[0].new_text, "__Unknown\\CA825D3E");
+    }
+
+    #[test]
+    fn prepare_depload_container_insert_marks_already_pending() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "entity_depload_pending_status_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("depload.xml");
+        fs::write(
+            &path,
+            r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?><root></root>"#,
+        )
+        .expect("write");
+
+        let (first_patches, first_results, _) = prepare_depload_container_inserts_with_source(
+            &path,
+            &["9F BD 06 81".to_string()],
+            &[],
+            SOUND_SYNC_FIXTURE,
+        )
+        .expect("first insert");
+        assert_eq!(first_results[0].status, "inserted");
+
+        let (_, second_results, _) = prepare_depload_container_inserts_with_source(
+            &path,
+            &["9F BD 06 81".to_string()],
+            &first_patches,
+            SOUND_SYNC_FIXTURE,
+        )
+        .expect("second insert");
+        let _ = fs::remove_dir_all(temp_dir);
+        assert_eq!(second_results[0].status, "already_pending");
     }
 
     #[test]

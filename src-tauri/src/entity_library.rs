@@ -921,8 +921,11 @@ mod tests {
 
     #[test]
     fn indexes_p9mm_entry_from_original_weapons_xml() {
-        let path = Path::new("template_library")
-            .join("entity_reference")
+        let path = Path::new("..")
+            .join("docs")
+            .join("New Feature II")
+            .join("Reference Files")
+            .join("Full Original Weapon.xml (Reference)")
             .join("Weapons.xml");
         let source = fs::read_to_string(&path).expect("original Weapons.xml fixture");
         let index = index_entity_library(&source);

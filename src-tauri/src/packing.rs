@@ -317,11 +317,107 @@ pub(crate) fn run_external_packing_tool(
             )
         })?;
 
-    Ok(ProcessOutput {
+    Ok(process_output_from(output))
+}
+
+fn is_batch_pack_tool(tool_path: &Path) -> bool {
+    tool_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            lower == "bat" || lower == "cmd"
+        })
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path
+    }
+}
+
+pub(crate) fn run_localization_pack_tool(
+    tool_path: &Path,
+    input_xml_path: &Path,
+) -> Result<ProcessOutput, String> {
+    let working_directory = tool_path.parent().ok_or_else(|| {
+        format!(
+            "localization pack tool has no parent directory: {}",
+            tool_path.display()
+        )
+    })?;
+
+    let input_xml_path = strip_verbatim_prefix(
+        input_xml_path
+            .canonicalize()
+            .unwrap_or_else(|_| input_xml_path.to_path_buf()),
+    );
+
+    let output = if cfg!(windows)
+        && is_batch_pack_tool(tool_path)
+        && tool_path.to_string_lossy().contains('&')
+    {
+        run_localization_pack_tool_via_wrapper(tool_path, &input_xml_path, working_directory)?
+    } else {
+        Command::new(tool_path)
+            .arg(&input_xml_path)
+            .current_dir(working_directory)
+            .output()
+            .map_err(|err| {
+                format!(
+                    "failed to start localization pack tool {}: {err}",
+                    tool_path.display()
+                )
+            })?
+    };
+
+    Ok(process_output_from(output))
+}
+
+fn run_localization_pack_tool_via_wrapper(
+    tool_path: &Path,
+    input_xml_path: &Path,
+    working_directory: &Path,
+) -> Result<std::process::Output, String> {
+    let wrapper_path = working_directory.join(format!(
+        ".disruptarmory_loc_pack_{}.cmd",
+        std::process::id()
+    ));
+    let script = format!(
+        "@echo off\r\n@call \"{}\" \"{}\"\r\n",
+        tool_path.display(),
+        input_xml_path.display()
+    );
+    fs::write(&wrapper_path, script).map_err(|err| {
+        format!(
+            "failed to write localization pack wrapper {}: {err}",
+            wrapper_path.display()
+        )
+    })?;
+
+    let output = Command::new(&wrapper_path)
+        .current_dir(working_directory)
+        .output()
+        .map_err(|err| {
+            format!(
+                "failed to start localization pack wrapper {}: {err}",
+                wrapper_path.display()
+            )
+        });
+
+    let _ = fs::remove_file(&wrapper_path);
+    output
+}
+
+fn process_output_from(output: std::process::Output) -> ProcessOutput {
+    ProcessOutput {
         exit_code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-    })
+    }
 }
 
 pub(crate) fn detect_output_files(temp_root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -355,7 +451,58 @@ fn collect_output_files(dir: &Path, output_files: &mut Vec<PathBuf>) -> Result<(
     Ok(())
 }
 
+pub(crate) const LOCALIZATION_PACK_ARTIFACT_EXTENSIONS: &[&str] = &["loc", "bin", "dat"];
+
+pub(crate) fn collect_localization_pack_artifacts(
+    tool_dir: &Path,
+    input_xml_path: &Path,
+) -> Vec<PathBuf> {
+    let Some(stem) = input_xml_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+    else {
+        return Vec::new();
+    };
+
+    let mut search_dirs = vec![tool_dir.to_path_buf()];
+    if let Some(input_dir) = input_xml_path.parent() {
+        if input_dir != tool_dir {
+            search_dirs.push(input_dir.to_path_buf());
+        }
+    }
+
+    let mut found = Vec::new();
+    for dir in search_dirs {
+        for extension in LOCALIZATION_PACK_ARTIFACT_EXTENSIONS {
+            let candidate = dir.join(format!("{stem}.{extension}"));
+            if candidate.is_file() {
+                found.push(candidate);
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
+    normalize_path(left) == normalize_path(right)
+        || left
+            .canonicalize()
+            .ok()
+            .zip(right.canonicalize().ok())
+            .is_some_and(|(left_canonical, right_canonical)| left_canonical == right_canonical)
+}
+
 pub(crate) fn copy_output_files(
+    source_files: &[PathBuf],
+    output_folder: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    copy_localization_pack_artifacts(source_files, output_folder)
+}
+
+pub(crate) fn copy_localization_pack_artifacts(
     source_files: &[PathBuf],
     output_folder: &Path,
 ) -> Result<Vec<PathBuf>, String> {
@@ -365,16 +512,42 @@ pub(crate) fn copy_output_files(
             .file_name()
             .ok_or_else(|| format!("pack output has no file name: {}", source.display()))?;
         let target = output_folder.join(file_name);
-        fs::copy(source, &target).map_err(|err| {
-            format!(
-                "failed to copy pack output {} to {}: {err}",
-                source.display(),
-                target.display()
-            )
-        })?;
-        copied.push(target);
+        if paths_refer_to_same_file(source, &target) {
+            copied.push(target);
+            continue;
+        }
+
+        let should_copy = match (source.metadata(), target.metadata()) {
+            (Ok(source_meta), Ok(target_meta)) => target_meta
+                .modified()
+                .ok()
+                .zip(source_meta.modified().ok())
+                .is_none_or(|(target_modified, source_modified)| source_modified > target_modified),
+            (_, Err(_)) => true,
+            (Err(_), Ok(_)) => {
+                return Err(format!(
+                    "failed to read pack output metadata: {}",
+                    source.display()
+                ));
+            }
+        };
+
+        if should_copy {
+            fs::copy(source, &target).map_err(|err| {
+                format!(
+                    "failed to copy pack output {} to {}: {err}",
+                    source.display(),
+                    target.display()
+                )
+            })?;
+        }
+
+        if target.is_file() {
+            copied.push(target);
+        }
     }
     copied.sort();
+    copied.dedup();
     Ok(copied)
 }
 
@@ -383,6 +556,25 @@ pub(crate) fn normalize_path(path: &Path) -> String {
         .replace('\\', "/")
         .trim_start_matches("//?/")
         .to_string()
+}
+
+pub(crate) fn collect_immediate_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    if !dir.is_dir() {
+        return Ok(files);
+    }
+    for entry in fs::read_dir(dir)
+        .map_err(|err| format!("failed to read directory {}: {err}", dir.display()))?
+    {
+        let entry = entry.map_err(|err| format!("failed to read directory entry: {err}"))?;
+        let path = entry.path();
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 pub(crate) fn collect_all_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -418,6 +610,78 @@ pub(crate) fn output_snapshot_diff(before: &[PathBuf], after: &[PathBuf]) -> Vec
     diff.sort();
     diff.dedup();
     diff
+}
+
+#[cfg(test)]
+mod localization_pack_tool_tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn run_localization_pack_tool_invokes_batch_with_input_beside_output() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let tool_dir = std::env::temp_dir().join(format!(
+            "loc-pack-runner-{}-{unique}",
+            std::process::id()
+        ));
+        let output_dir = tool_dir.join("packed");
+        fs::create_dir_all(&output_dir).expect("output dir");
+
+        let bat_path = tool_dir.join("DRAG_DROP_STUB.cmd");
+        fs::write(
+            &bat_path,
+            "@echo off\r\n\
+             set \"OUT=%~dp1%~n1.loc\"\r\n\
+             echo packed>\"%OUT%\"\r\n\
+             exit /b 0\r\n",
+        )
+        .expect("write bat");
+
+        let input_xml = output_dir.join("main_english.xml");
+        fs::write(&input_xml, "<stringtable />").expect("write xml");
+
+        let result =
+            run_localization_pack_tool(&bat_path, &input_xml).expect("run localization pack");
+
+        assert_eq!(result.exit_code, 0);
+        assert!(output_dir.join("main_english.loc").is_file());
+    }
+
+    #[test]
+    fn run_localization_pack_tool_invokes_batch_with_ampersand_in_name() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let tool_dir = std::env::temp_dir().join(format!(
+            "loc-pack-amp-{}-{unique}",
+            std::process::id()
+        ));
+        let output_dir = tool_dir.join("packed");
+        fs::create_dir_all(&output_dir).expect("output dir");
+
+        let bat_path = tool_dir.join("DRAG&DROP_STUB.cmd");
+        fs::write(
+            &bat_path,
+            "@echo off\r\n\
+             echo packed>\"%~dp0%~n1.loc\"\r\n\
+             exit /b 0\r\n",
+        )
+        .expect("write bat");
+
+        let input_xml = output_dir.join("main_english.xml");
+        fs::write(&input_xml, "<stringtable />").expect("write xml");
+
+        let result =
+            run_localization_pack_tool(&bat_path, &input_xml).expect("run localization pack");
+
+        assert_eq!(result.exit_code, 0);
+        assert!(tool_dir.join("main_english.loc").is_file());
+    }
 }
 
 #[cfg(test)]

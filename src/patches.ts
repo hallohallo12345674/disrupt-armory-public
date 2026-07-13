@@ -1,4 +1,4 @@
-import type { EntityAttributeSpan, TextPatch, XmlField } from "./types";
+import type { EntityAttributeSpan, SpkXmlFieldEntry, TextPatch, XmlField } from "./types";
 
 export function normalizeComparablePath(path: string): string {
   return path
@@ -297,5 +297,170 @@ export function upsertEntityAttributePatch(
     });
   }
 
+  return next;
+}
+
+export function getSpkFieldDisplayValue(
+  patches: Map<string, TextPatch>,
+  field: SpkXmlFieldEntry,
+  filePath: string,
+): string {
+  const key = patchKey(filePath, field.value_start, field.value_end);
+  const direct = patches.get(key);
+  if (direct) {
+    return direct.new_text;
+  }
+  return patchesToArray(patches).find(
+    (patch) =>
+      pathsReferToSameFile(patch.file_path, filePath) &&
+      patch.value_start === field.value_start &&
+      patch.value_end === field.value_end,
+  )?.new_text ?? field.value;
+}
+
+export function upsertSpkXmlFieldPatch(
+  patches: Map<string, TextPatch>,
+  field: SpkXmlFieldEntry,
+  filePath: string,
+  newValue: string,
+): Map<string, TextPatch> {
+  const key = patchKey(filePath, field.value_start, field.value_end);
+  const next = new Map(patches);
+
+  for (const [existingKey, patch] of patches) {
+    if (
+      pathsReferToSameFile(patch.file_path, filePath) &&
+      patch.value_start === field.value_start &&
+      patch.value_end === field.value_end &&
+      existingKey !== key
+    ) {
+      next.delete(existingKey);
+    }
+  }
+
+  if (newValue === field.value) {
+    next.delete(key);
+  } else {
+    next.set(key, {
+      file_path: filePath,
+      label: field.field_path,
+      value_start: field.value_start,
+      value_end: field.value_end,
+      old_text: field.value,
+      new_text: newValue,
+    });
+  }
+
+  return next;
+}
+
+export function isSpkDescriptorIdField(field: SpkXmlFieldEntry): boolean {
+  return field.field_path.endsWith(".Id.descriptor");
+}
+
+export function isSpkContainerObjectIdField(field: SpkXmlFieldEntry): boolean {
+  return field.field_path.endsWith(".Id.container_object");
+}
+
+export function getSpkObjectIndexFromFieldPath(fieldPath: string): number | null {
+  const match = fieldPath.match(/^Object\[(\d+)\]/);
+  if (!match) {
+    return null;
+  }
+  return Number.parseInt(match[1], 10);
+}
+
+function isSpkObjectIdPatchFieldPath(fieldPath: string, objectIndex: number): boolean {
+  const prefix = `Object[${objectIndex}].`;
+  return (
+    fieldPath.startsWith(prefix) &&
+    (fieldPath.endsWith(".Id.descriptor") || fieldPath.endsWith(".Id.container_object"))
+  );
+}
+
+export function upsertSpkDescriptorIdCoupledPatches(
+  patches: Map<string, TextPatch>,
+  descriptorField: SpkXmlFieldEntry,
+  containerField: SpkXmlFieldEntry,
+  filePath: string,
+  newDescriptorHex: string,
+  newContainerDecimal: string,
+): Map<string, TextPatch> {
+  const objectIndex = getSpkObjectIndexFromFieldPath(descriptorField.field_path);
+  let next = new Map(patches);
+
+  if (objectIndex != null) {
+    for (const [existingKey, patch] of patches) {
+      if (
+        pathsReferToSameFile(patch.file_path, filePath) &&
+        isSpkObjectIdPatchFieldPath(patch.label, objectIndex)
+      ) {
+        next.delete(existingKey);
+      }
+    }
+  }
+
+  const coupledLabel = (path: string) => `${path} (coupled)`;
+
+  if (newDescriptorHex === descriptorField.value && newContainerDecimal === containerField.value) {
+    next.delete(patchKey(filePath, descriptorField.value_start, descriptorField.value_end));
+    next.delete(patchKey(filePath, containerField.value_start, containerField.value_end));
+    return next;
+  }
+
+  next = upsertSpkXmlFieldPatch(next, descriptorField, filePath, newDescriptorHex);
+  const descriptorKey = patchKey(filePath, descriptorField.value_start, descriptorField.value_end);
+  const descriptorPatch = next.get(descriptorKey);
+  if (descriptorPatch) {
+    next.set(descriptorKey, {
+      ...descriptorPatch,
+      label: coupledLabel(descriptorField.field_path),
+    });
+  }
+
+  next = upsertSpkXmlFieldPatch(next, containerField, filePath, newContainerDecimal);
+  const containerKey = patchKey(filePath, containerField.value_start, containerField.value_end);
+  const containerPatch = next.get(containerKey);
+  if (containerPatch) {
+    next.set(containerKey, {
+      ...containerPatch,
+      label: coupledLabel(containerField.field_path),
+    });
+  }
+
+  return next;
+}
+
+const SPK_DEPLOAD_PREPARE_LABEL_PREFIX = "SPK sound depload prepare";
+
+export function isSpkDeploadPreparePatch(patch: TextPatch): boolean {
+  return patch.label.toLowerCase().startsWith(SPK_DEPLOAD_PREPARE_LABEL_PREFIX.toLowerCase());
+}
+
+export function clearSpkDeploadPreparePatchesForFile(
+  patches: Map<string, TextPatch>,
+  filePath: string,
+): Map<string, TextPatch> {
+  const next = new Map(patches);
+  for (const [key, patch] of patches) {
+    if (pathsReferToSameFile(patch.file_path, filePath) && isSpkDeploadPreparePatch(patch)) {
+      next.delete(key);
+    }
+  }
+  return next;
+}
+
+export function remapPatchesForFile(
+  patches: Map<string, TextPatch>,
+  oldFilePath: string,
+  newFilePath: string,
+): Map<string, TextPatch> {
+  const next = new Map<string, TextPatch>();
+  for (const patch of patches.values()) {
+    const remapped = pathsReferToSameFile(patch.file_path, oldFilePath)
+      ? { ...patch, file_path: newFilePath }
+      : patch;
+    next.set(patchKey(remapped.file_path, remapped.value_start, remapped.value_end), remapped);
+  }
   return next;
 }

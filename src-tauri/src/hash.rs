@@ -35,6 +35,28 @@ pub fn hash_xml_bin_hex(input: &str) -> String {
     hash_crc32_big_endian(input)
 }
 
+pub fn crc32_bytes(bytes: &[u8]) -> u32 {
+    crc32(bytes)
+}
+
+pub fn normalize_spk_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(".spk");
+    if trimmed.len() != 8 || !trimmed.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_uppercase())
+}
+
+pub fn soundbinary_spk_path(spk_id: &str) -> String {
+    format!("soundbinary\\{}.spk", spk_id.to_ascii_lowercase())
+}
+
+pub fn hash_soundbinary_spk_path(spk_id: &str) -> Result<String, String> {
+    let normalized =
+        normalize_spk_id(spk_id).ok_or_else(|| format!("invalid SPK id: {spk_id}"))?;
+    Ok(hash_fnv32_wd1_little_endian(&soundbinary_spk_path(&normalized)))
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for byte in bytes {
@@ -138,6 +160,23 @@ mod tests {
             assert!(value.chars().all(|ch| ch.is_ascii_hexdigit()));
             assert_eq!(value, value.to_ascii_uppercase());
         }
+    }
+
+    #[test]
+    fn hash_soundbinary_spk_path_matches_p9mm_fire_sound() {
+        use super::hash_soundbinary_spk_path;
+        let hash = hash_soundbinary_spk_path("0004EA64").expect("hash");
+        assert_eq!(hash, "AE429E85");
+    }
+
+    #[test]
+    fn hash_soundbinary_spk_path_vectors() {
+        use super::hash_soundbinary_spk_path;
+        assert_eq!(hash_soundbinary_spk_path("003A9714").expect("hash"), "CA825D3E");
+        assert_eq!(hash_soundbinary_spk_path("000006C8").expect("hash"), "3D9893A6");
+        assert_eq!(hash_soundbinary_spk_path("12345678").expect("hash"), "D36ADF75");
+        assert_eq!(hash_soundbinary_spk_path("00123456").expect("hash"), "178DA180");
+        assert_eq!(hash_soundbinary_spk_path("DDCCBBAA").expect("hash"), "0AD708ED");
     }
 
     #[test]

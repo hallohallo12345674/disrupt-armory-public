@@ -3,14 +3,19 @@ import type { ToolId } from "../types";
 
 interface ToolRailProps {
   activeTool: ToolId;
+  showSpkCoverageTool: boolean;
   onSelectTool: (toolId: ToolId) => void;
 }
 
-export function ToolRail({ activeTool, onSelectTool }: ToolRailProps) {
+export function ToolRail({ activeTool, showSpkCoverageTool, onSelectTool }: ToolRailProps) {
+  const visibleTools = tools.filter(
+    (tool) => tool.id !== "spk-coverage" || showSpkCoverageTool,
+  );
+
   return (
     <section className="panel tool-rail">
       <h2>Tools</h2>
-      {tools.map((tool) => (
+      {visibleTools.map((tool) => (
         <button
           key={tool.id}
           className={tool.id === activeTool ? "tool active" : "tool"}
@@ -23,4 +28,3 @@ export function ToolRail({ activeTool, onSelectTool }: ToolRailProps) {
     </section>
   );
 }
-

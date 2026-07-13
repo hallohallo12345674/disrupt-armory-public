@@ -25,16 +25,20 @@ items/
 windy_city_depload.dat.converted.xml
 Packed/
 Game files/
+main_english.xml
 
 # Internal development notes
 AGENTS.md
 PROJECT_STATUS.md
 CHANGELOG_DEV.md
 CHANGELOG_DEV*.md
+SPK_*_PROGRESS.md
 internal-docs/
 agent-notes/
 planning/
 docs/
+Icon.png
+src-tauri/probe_test.rs
 
 # Backups / temp files
 *.bak
@@ -48,6 +52,7 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+pistol_curve_editor/
 
 # Editor / OS
 .idea/

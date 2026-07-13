@@ -1,8 +1,8 @@
 [package]
 name = "lib-analyse-tool"
-version = "0.1.0"
+version = "0.2.0"
 description = "Portable XML modding tool"
-authors = ["Lib Analyse Tool"]
+authors = ["DisruptArmory"]
 edition = "2021"
 
 [lib]
@@ -22,3 +22,4 @@ tauri-plugin-opener = "2"
 thiserror = "2"
 time = "=0.3.44"
 walkdir = "2"
+notify = "7"

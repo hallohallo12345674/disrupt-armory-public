@@ -16,5 +16,15 @@ export const tools: ToolDefinition[] = [
     label: "Entity Library Tool",
     description: "Inspect EntityLibrary XML and EntityReference entries.",
   },
+  {
+    id: "spk-xml",
+    label: "SPK XML Converter",
+    description: "Convert Watch Dogs 1 SPK files to structured XML.",
+  },
+  {
+    id: "spk-coverage",
+    label: "SPK Coverage Testing",
+    description: "Scan large SPK corpora for parser and conversion coverage.",
+  },
 ];
 

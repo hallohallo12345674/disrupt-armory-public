@@ -151,6 +151,101 @@ pub fn rename_workspace_xml_file(
     })
 }
 
+pub fn rename_workspace_spk_xml_file(
+    workspace_root: &Path,
+    current_path: &Path,
+    new_spk_id: &str,
+) -> Result<RenameXmlFileReport, String> {
+    if !workspace_root.exists() {
+        return Err(format!(
+            "workspace does not exist: {}",
+            workspace_root.display()
+        ));
+    }
+    if !workspace_root.is_dir() {
+        return Err(format!(
+            "workspace is not a directory: {}",
+            workspace_root.display()
+        ));
+    }
+    if !current_path.exists() {
+        return Err(format!(
+            "SPK XML file does not exist: {}",
+            current_path.display()
+        ));
+    }
+    if !current_path.is_file() {
+        return Err(format!(
+            "SPK XML path is not a file: {}",
+            current_path.display()
+        ));
+    }
+
+    let current_file_name = current_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "SPK XML file has no valid file name".to_string())?;
+    if !current_file_name.to_ascii_lowercase().ends_with(".spk.xml") {
+        return Err("only *.spk.xml workspace files can be renamed by SPK id".to_string());
+    }
+
+    let workspace_root = workspace_root
+        .canonicalize()
+        .map_err(|err| format!("failed to resolve workspace root: {err}"))?;
+    let current_path = current_path
+        .canonicalize()
+        .map_err(|err| format!("failed to resolve SPK XML file path: {err}"))?;
+    let template_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("template_library");
+    if template_root.exists() {
+        let template_root = template_root
+            .canonicalize()
+            .map_err(|err| format!("failed to resolve template library: {err}"))?;
+        if current_path.starts_with(&template_root) {
+            return Err("template library files cannot be renamed".to_string());
+        }
+    }
+    if !current_path.starts_with(&workspace_root) {
+        return Err("SPK XML file must be inside the active workspace".to_string());
+    }
+
+    let target_file_name = safe_spk_xml_file_name(new_spk_id)?;
+    let current_file_name = current_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "SPK XML file has no valid file name".to_string())?;
+    if current_file_name == target_file_name {
+        return Ok(RenameXmlFileReport {
+            old_file_path: normalize_path(&current_path),
+            new_file_path: normalize_path(&current_path),
+            file_name: target_file_name,
+            renamed: false,
+        });
+    }
+
+    let parent = current_path
+        .parent()
+        .ok_or_else(|| "SPK XML file has no parent directory".to_string())?;
+    let target_path = parent.join(&target_file_name);
+    if target_path.exists() {
+        return Err(format!("workspace already contains {target_file_name}"));
+    }
+
+    fs::rename(&current_path, &target_path).map_err(|err| {
+        format!(
+            "failed to rename {} to {}: {err}",
+            current_path.display(),
+            target_path.display()
+        )
+    })?;
+
+    Ok(RenameXmlFileReport {
+        old_file_path: normalize_path(&current_path),
+        new_file_path: normalize_path(&target_path),
+        file_name: target_file_name,
+        renamed: true,
+    })
+}
+
 fn index_file(
     root: &Path,
     path: &Path,
@@ -240,13 +335,24 @@ fn safe_xml_file_name(new_text_hid_name: &str) -> Result<String, String> {
     Ok(format!("{trimmed}.xml"))
 }
 
+fn safe_spk_xml_file_name(new_spk_id: &str) -> Result<String, String> {
+    let trimmed = new_spk_id.trim().to_ascii_lowercase();
+    if trimmed.len() != 8 {
+        return Err("SPK id must be exactly 8 hex characters".to_string());
+    }
+    if !trimmed.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("SPK id must contain only hex characters".to_string());
+    }
+    Ok(format!("{trimmed}.spk.xml"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{rename_workspace_xml_file, scan_workspace};
+    use super::{rename_workspace_spk_xml_file, rename_workspace_xml_file, scan_workspace};
     use crate::models::XmlFileKind;
 
     #[test]
@@ -372,6 +478,48 @@ mod tests {
 
         assert!(!report.renamed);
         assert_eq!(report.old_file_path, report.new_file_path);
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn renames_workspace_spk_xml_file_by_spk_id() {
+        let workspace = test_workspace("spk-rename");
+        let source = workspace.join("14355f64.spk.xml");
+        fs::write(&source, "<Root></Root>").expect("write source");
+
+        let report = rename_workspace_spk_xml_file(&workspace, &source, "003A9714")
+            .expect("rename spk xml");
+        let target = workspace.join("003a9714.spk.xml");
+
+        assert!(report.renamed);
+        assert_eq!(report.file_name, "003a9714.spk.xml");
+        assert!(!source.exists());
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn spk_rename_rejects_invalid_id() {
+        let workspace = test_workspace("spk-invalid");
+        let source = workspace.join("14355f64.spk.xml");
+        fs::write(&source, "<Root></Root>").expect("write source");
+
+        let error = rename_workspace_spk_xml_file(&workspace, &source, "abc")
+            .expect_err("invalid spk id");
+        assert!(error.contains("8 hex"));
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn spk_rename_rejects_target_conflict() {
+        let workspace = test_workspace("spk-conflict");
+        let source = workspace.join("14355f64.spk.xml");
+        let existing = workspace.join("003a9714.spk.xml");
+        fs::write(&source, "<Root></Root>").expect("write source");
+        fs::write(&existing, "<Root></Root>").expect("write existing");
+
+        let error = rename_workspace_spk_xml_file(&workspace, &source, "003a9714")
+            .expect_err("target conflict");
+        assert!(error.contains("003a9714.spk.xml"));
         assert!(source.exists());
     }
 

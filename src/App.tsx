@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   createWorkspaceEntityLibraryFromTemplates,
+  findNextFreeLocalizationLineId,
   importTemplate,
   indexXmlFile,
   listAssignmentTemplates,
   listEntityTemplates,
   listTemplates,
   loadAppSettings,
+  loadLocalizationIndex,
+  loadWorkspaceCustomEntries,
   packItemLibraries,
   packEntityLibrary,
   packWeaponLibrary,
@@ -15,19 +19,42 @@ import {
   prepareEntityTemplateInsert,
   prepareItemsItemInsert,
   renameWorkspaceXmlFile,
+  renameWorkspaceSpkXmlFile,
   saveAppSettings,
   savePatches,
+  saveWorkspaceCustomEntries,
   scanWorkspace,
   stageAssignmentTemplate,
+  startWorkspaceWatch,
+  stopWorkspaceWatch,
   validateItemPackSources,
+  exportSpkFromSavedXml,
+  inspectSpkWorkspaceDepload,
+  prepareSpkWorkspaceDeploadBasis,
+  prepareSpkSoundDepload,
+  reconcileSpkSoundDeploadForSave,
 } from "./api";
 import {
   formatCompactHexToSpacedBytes,
+  formatSpkIdToEntitySoundBytes,
   getCompactU32HexValidationError,
   getEntityAttributeValidationError,
+  parseSpkIdFromFileName,
 } from "./entityHexFormat";
 import { AppShell } from "./components/AppShell";
 import type { GunShopDraftSelection } from "./components/ItemGunShopPickerModal";
+import {
+  buildItemLocalizationFieldRows,
+  collectReservedLocalizationLineIds,
+  DEFAULT_LOCALIZATION_ID_START,
+  findItemLocalizationField,
+  getLocalizationPendingKey,
+  mergeCustomEntriesForSave,
+  savedCustomEntriesToMap,
+  upsertLocalizationPendingEntry,
+  type ItemLocalizationObjectName,
+} from "./itemLocalization";
+import { getSpkFieldValidationError, normalizeSpkFieldCommitValue } from "./spkXmlFormat";
 import { calculateFnv32Wd1BigEndian, calculateXmlBinHex } from "./hashService";
 import {
   clearEntityDepLoadInsertPatchesForFile,
@@ -38,24 +65,35 @@ import {
   filterPatchesByFile,
   filterPatchesReferencingPath,
   getEntityAttributeDisplayValue,
+  getFieldDisplayValue,
   isEntityTemplateInsertPatch,
   mergePatches,
   patchKey,
   patchesToArray,
   pathsReferToSameFile,
   remapPatchFilePaths,
+  remapPatchesForFile,
   upsertEntityAttributePatch,
   upsertPatch,
+  upsertSpkXmlFieldPatch,
+  upsertSpkDescriptorIdCoupledPatches,
+  isSpkDescriptorIdField,
+  getSpkObjectIndexFromFieldPath,
+  clearSpkDeploadPreparePatchesForFile,
 } from "./patches";
 import type {
   AppSettings,
+  CustomLocalizationEntry,
   ItemAssignmentSelection,
   ItemAssignmentState,
+  LocalizationIndex,
+  LocalizationPendingEntry,
   ItemPackReport,
   ItemPackSourceValidation,
   EntityPackReport,
   ItemToolState,
   EntityToolState,
+  SpkToolState,
   EntityTemplateEntry,
   EntityAttributeSpan,
   LogEntry,
@@ -63,11 +101,20 @@ import type {
   SaveReport,
   StagedListTemplateReport,
   TemplateEntry,
+  SpkXmlFieldEntry,
+  SpkExportFileReport,
+  SpkWorkspaceDeploadStatusReport,
+  PrepareSpkSoundDeploadReport,
+  SpkCombinedExportResult,
+  SpkSoundDeploadInput,
   TextPatch,
   ToolId,
   ValidationEntry,
   WeaponPackReport,
   WorkspaceFile,
+  WorkspaceFileRenameHint,
+  WorkspaceFilesChangedEvent,
+  WorkspaceScan,
   XmlDocumentIndex,
   XmlField,
 } from "./types";
@@ -76,6 +123,7 @@ import {
   isItemWorkspaceFile,
   isWeaponWorkspaceFile,
   isEntityWorkspaceFile,
+  isSpkWorkspaceFile,
   findItemArchetypeFields,
   findItemWeaponParamField,
   generateArchetypeUuidV4,
@@ -84,8 +132,19 @@ import {
   getEntityDepLoadWorkspacePath,
   getEntityWorkspaceSavePath,
   getItemWorkspaceSavePath,
+  getSpkWorkspaceSavePath,
+  getSpkDeploadWorkspacePath,
+  hasOpenSpkXmlPatchesForFile,
+  hasOpenSpkDeploadPatchesForFile,
+  spkSourceMatchesWorkspaceXml,
+  extractSpkIdFromFileName,
+  findSpkObjectIdFields,
+  hexSpkIdToDecimal,
+  resolvePendingSpkDescriptorRenameId,
+  getEntityEntries,
   isValidItemHidKey,
   resolveEntitySelectionAfterReload,
+  resolveSpkObjectSelectionAfterReload,
   type EntityInspectorFieldRow,
   type EntityLinkSourceKind,
   ENTITY_LINK_SOURCE_FIELD_NAMES,
@@ -93,7 +152,11 @@ import {
   findEntityEntryByIndex,
   isItemEntityLinkSource,
   isModelFileEntityLinkSource,
+  isSpkFileEntityLinkSource,
   isSyncableDeploadAttribute,
+  buildOpenEntityDeploadPatchesBlockMessage,
+  buildOpenSpkDeploadPatchesBlockMessage,
+  hasOpenEntityDeploadPatchesForFile,
   resolveEntityContainerLookupUid,
   resolveEntityPatchSyncContext,
   validateEntityPackContext,
@@ -102,7 +165,11 @@ import {
   normalizeDeploadNamePrefix,
   applyEntityUidPatchWithAutoDisEntityId,
   type AutoDisEntityIdResult,
+  collectWorkspacePatchPathsWithMissingSources,
   countTemplatesByGroup,
+  isPathUnderWorkspaceRoot,
+  remapSelectionPathForRenames,
+  resolveWorkspaceFileIdByPath,
 } from "./viewModel";
 
 interface AssignmentStagingMeta {
@@ -110,6 +177,12 @@ interface AssignmentStagingMeta {
   fileName: string;
   workingPath: string;
   group: string;
+}
+
+interface RefreshWorkspaceInPlaceOptions {
+  preferredPath?: string;
+  activateTool?: ToolId;
+  renameHints?: WorkspaceFileRenameHint[];
 }
 
 function applyAssignmentInsertReport(
@@ -176,6 +249,13 @@ export default function App() {
     isLoadingIndex: false,
     indexError: null,
   });
+  const [spkToolState, setSpkToolState] = useState<SpkToolState>({
+    selectedFileId: null,
+    selectedObjectIndex: null,
+    document: null,
+    isLoadingIndex: false,
+    indexError: null,
+  });
   const [patches, setPatches] = useState<Map<string, TextPatch>>(() => new Map());
   const [itemPatches, setItemPatches] = useState<Map<string, TextPatch>>(() => new Map());
   const [itemListPatches, setItemListPatches] = useState<Map<string, TextPatch>>(() => new Map());
@@ -183,6 +263,12 @@ export default function App() {
   const [entityDeploadPatches, setEntityDeploadPatches] = useState<Map<string, TextPatch>>(
     () => new Map(),
   );
+  const [spkXmlPatches, setSpkXmlPatches] = useState<Map<string, TextPatch>>(() => new Map());
+  const [spkDeploadPatches, setSpkDeploadPatches] = useState<Map<string, TextPatch>>(() => new Map());
+  const [spkWorkspaceSourceSpkPath, setSpkWorkspaceSourceSpkPath] = useState<string | null>(null);
+  const [spkDeploadStatus, setSpkDeploadStatus] = useState<SpkWorkspaceDeploadStatusReport | null>(null);
+  const [spkLastPrepareSoundReport, setSpkLastPrepareSoundReport] =
+    useState<PrepareSpkSoundDeploadReport | null>(null);
   const [itemAssignmentState, setItemAssignmentState] = useState<ItemAssignmentState>(
     initialItemAssignmentState,
   );
@@ -195,6 +281,8 @@ export default function App() {
   );
   const [entityLinkedModelPath, setEntityLinkedModelPath] = useState<string | null>(null);
   const [entityLinkedModelFileName, setEntityLinkedModelFileName] = useState<string | null>(null);
+  const [entityLinkedSpkPath, setEntityLinkedSpkPath] = useState<string | null>(null);
+  const [entityLinkedSpkFileName, setEntityLinkedSpkFileName] = useState<string | null>(null);
   const [isCategoryPickerOpen, setIsCategoryPickerOpen] = useState(false);
   const [categoryTemplates, setCategoryTemplates] = useState<TemplateEntry[]>([]);
   const [selectedCategoryTemplateId, setSelectedCategoryTemplateId] = useState("");
@@ -238,10 +326,29 @@ export default function App() {
     depload_pack_tool_path: null,
     entity_depload_name_prefix: null,
     item_originals_root: null,
+    localization_original_file: null,
+    localization_id_start: null,
+    localization_pack_tool_path: null,
+    enable_spk_coverage_testing_tool: null,
   });
   const [settingsDraft, setSettingsDraft] = useState("");
   const [outputFolderDraft, setOutputFolderDraft] = useState("");
   const [itemOriginalsRootDraft, setItemOriginalsRootDraft] = useState("");
+  const [localizationOriginalFileDraft, setLocalizationOriginalFileDraft] = useState("");
+  const [localizationIdStartDraft, setLocalizationIdStartDraft] = useState(
+    String(DEFAULT_LOCALIZATION_ID_START),
+  );
+  const [localizationPackToolDraft, setLocalizationPackToolDraft] = useState("");
+  const [enableSpkCoverageToolDraft, setEnableSpkCoverageToolDraft] = useState(false);
+  const [localizationIndex, setLocalizationIndex] = useState<LocalizationIndex | null>(null);
+  const [localizationIndexError, setLocalizationIndexError] = useState<string | null>(null);
+  const [savedCustomEntries, setSavedCustomEntries] = useState<Map<string, CustomLocalizationEntry>>(
+    () => new Map(),
+  );
+  const [customEntriesLoadError, setCustomEntriesLoadError] = useState<string | null>(null);
+  const [localizationPendingEntries, setLocalizationPendingEntries] = useState<
+    Map<string, LocalizationPendingEntry>
+  >(() => new Map());
   const [entityLibraryPackToolDraft, setEntityLibraryPackToolDraft] = useState("");
   const [deploadPackToolDraft, setDeploadPackToolDraft] = useState("");
   const [settingsStatus, setSettingsStatus] = useState<ValidationEntry | null>(null);
@@ -270,8 +377,88 @@ export default function App() {
   const templateCatalogLoggedRef = useRef(false);
   const entityTemplateCatalogLoadId = useRef(0);
   const entityTemplateCatalogLoggedRef = useRef(false);
+  const workspaceRootRef = useRef<string | null>(null);
+  const workspaceWatchGenerationRef = useRef(0);
+  const autoRefreshInProgressRef = useRef(false);
+  const autoRefreshQueuedRef = useRef<WorkspaceFileRenameHint[] | null>(null);
+  const filesRef = useRef(files);
+  const weaponSelectedFileIdRef = useRef(weaponSelectedFileId);
+  const itemToolStateRef = useRef(itemToolState);
+  const entityToolStateRef = useRef(entityToolState);
+  const spkToolStateRef = useRef(spkToolState);
+  const patchesRef = useRef(patches);
+  const itemPatchesRef = useRef(itemPatches);
+  const entityPatchesRef = useRef(entityPatches);
+  const entityDeploadPatchesRef = useRef(entityDeploadPatches);
+  const spkXmlPatchesRef = useRef(spkXmlPatches);
+  const spkDeploadPatchesRef = useRef(spkDeploadPatches);
+  const refreshWorkspaceInPlaceRef = useRef<
+    (root: string, options?: RefreshWorkspaceInPlaceOptions) => Promise<WorkspaceScan | null>
+  >(() => Promise.resolve(null));
+  workspaceRootRef.current = workspaceRoot;
+  filesRef.current = files;
+  weaponSelectedFileIdRef.current = weaponSelectedFileId;
+  itemToolStateRef.current = itemToolState;
+  entityToolStateRef.current = entityToolState;
+  spkToolStateRef.current = spkToolState;
+  patchesRef.current = patches;
+  itemPatchesRef.current = itemPatches;
+  entityPatchesRef.current = entityPatches;
+  entityDeploadPatchesRef.current = entityDeploadPatches;
+  spkXmlPatchesRef.current = spkXmlPatches;
+  spkDeploadPatchesRef.current = spkDeploadPatches;
   itemAssignmentStateRef.current = itemAssignmentState;
   itemListPatchesRef.current = itemListPatches;
+
+  const refreshLocalizationIndex = useCallback(async (path: string | null | undefined) => {
+    const trimmed = path?.trim();
+    if (!trimmed) {
+      setLocalizationIndex(null);
+      setLocalizationIndexError("Localization Original File is not configured in Settings.");
+      return;
+    }
+
+    try {
+      const index = await loadLocalizationIndex(trimmed);
+      setLocalizationIndex(index);
+      setLocalizationIndexError(null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLocalizationIndex(null);
+      setLocalizationIndexError(message);
+    }
+  }, []);
+
+  const refreshWorkspaceCustomEntries = useCallback(async (root: string | null | undefined) => {
+    if (!root) {
+      setSavedCustomEntries(new Map());
+      setCustomEntriesLoadError(null);
+      return;
+    }
+
+    try {
+      const state = await loadWorkspaceCustomEntries(root);
+      if (!state.valid) {
+        setSavedCustomEntries(new Map());
+        setCustomEntriesLoadError(state.errors.join("; "));
+        setLogs((current) => [
+          {
+            level: "warn",
+            message: `Custom localization file invalid: ${state.errors.join("; ")}`,
+          },
+          ...current,
+        ]);
+        return;
+      }
+
+      setSavedCustomEntries(savedCustomEntriesToMap(state.entries));
+      setCustomEntriesLoadError(null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setSavedCustomEntries(new Map());
+      setCustomEntriesLoadError(message);
+    }
+  }, []);
 
   const loadTemplateCatalog = useCallback(async (options?: { logCounts?: boolean }) => {
     const loadId = ++templateCatalogLoadId.current;
@@ -402,6 +589,13 @@ export default function App() {
           setEntityLibraryPackToolDraft(settings.entity_library_pack_tool_path ?? "");
           setDeploadPackToolDraft(settings.depload_pack_tool_path ?? "");
           setEntityDeploadNamePrefix(settings.entity_depload_name_prefix ?? "");
+          setLocalizationOriginalFileDraft(settings.localization_original_file ?? "");
+          setLocalizationPackToolDraft(settings.localization_pack_tool_path ?? "");
+          setLocalizationIdStartDraft(
+            String(settings.localization_id_start ?? DEFAULT_LOCALIZATION_ID_START),
+          );
+          setEnableSpkCoverageToolDraft(settings.enable_spk_coverage_testing_tool === true);
+          void refreshLocalizationIndex(settings.localization_original_file);
         }
       })
       .catch((error) => {
@@ -414,7 +608,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshLocalizationIndex]);
+
+  useEffect(() => {
+    if (
+      activeTool === "spk-coverage" &&
+      appSettings.enable_spk_coverage_testing_tool !== true
+    ) {
+      setActiveTool("weapon-xml");
+    }
+  }, [activeTool, appSettings.enable_spk_coverage_testing_tool]);
 
   useEffect(() => {
     hashRequestId.current += 1;
@@ -576,7 +779,71 @@ export default function App() {
   }, [entityToolState.selectedFileId, files]);
 
   useEffect(() => {
-    setItemLinkedWeaponParamFileName(null);
+    if (!spkToolState.selectedFileId) {
+      setSpkToolState((current) => ({
+        ...current,
+        document: null,
+        indexError: null,
+        isLoadingIndex: false,
+        selectedObjectIndex: null,
+      }));
+      return;
+    }
+
+    const file = files.find((entry) => entry.id === spkToolState.selectedFileId);
+    if (!file || !isSpkWorkspaceFile(file)) {
+      setSpkToolState((current) => ({
+        ...current,
+        selectedFileId: null,
+        selectedObjectIndex: null,
+        document: null,
+        indexError: null,
+        isLoadingIndex: false,
+      }));
+      return;
+    }
+
+    let cancelled = false;
+    setSpkToolState((current) => ({ ...current, isLoadingIndex: true, indexError: null }));
+
+    indexXmlFile(file.path)
+      .then((index) => {
+        if (!cancelled) {
+          const summaries = index.spk_xml_index?.objects ?? [];
+          setSpkToolState((current) => ({
+            ...current,
+            document: index,
+            isLoadingIndex: false,
+            selectedObjectIndex: resolveSpkObjectSelectionAfterReload(
+              summaries,
+              current.selectedObjectIndex,
+            ),
+          }));
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : String(error);
+          setSpkToolState((current) => ({
+            ...current,
+            document: null,
+            selectedObjectIndex: null,
+            indexError: message,
+            isLoadingIndex: false,
+          }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [spkToolState.selectedFileId, files]);
+
+  useEffect(() => {
+    void refreshSpkDeploadStatus();
+  }, [workspaceRoot]);
+
+  useEffect(() => {
     resetItemAssignmentState();
   }, [itemToolState.selectedFileId]);
 
@@ -959,7 +1226,87 @@ export default function App() {
     }
   }
 
+  function handleSelectSpkObject(objectIndex: number) {
+    setSpkToolState((current) => ({ ...current, selectedObjectIndex: objectIndex }));
+  }
+
+  function handleSpkFieldCommit(field: SpkXmlFieldEntry, newValue: string) {
+    const filePath = spkToolState.document?.path;
+    if (!filePath || field.editability !== "editable") {
+      return;
+    }
+    const normalized = normalizeSpkFieldCommitValue(field.validation_kind, newValue);
+    const validationError = getSpkFieldValidationError(field.validation_kind, normalized);
+    if (validationError) {
+      setLogs((current) => [
+        { level: "warn", message: `SPK field ${field.field_path}: ${validationError}` },
+        ...current,
+      ]);
+      return;
+    }
+
+    if (isSpkDescriptorIdField(field)) {
+      const objectIndex = getSpkObjectIndexFromFieldPath(field.field_path);
+      if (objectIndex == null) {
+        return;
+      }
+      const idFields = findSpkObjectIdFields(spkToolState.document, objectIndex);
+      const descriptorField = idFields.descriptor;
+      const containerField = idFields.container;
+      if (!descriptorField || !containerField) {
+        setLogs((current) => [
+          {
+            level: "warn",
+            message: `SPK descriptor ID change requires paired container object ID for object ${objectIndex}.`,
+          },
+          ...current,
+        ]);
+        return;
+      }
+      let containerDecimal: string;
+      try {
+        containerDecimal = hexSpkIdToDecimal(normalized);
+      } catch {
+        setLogs((current) => [
+          { level: "warn", message: `SPK descriptor ID ${field.field_path}: invalid hex id` },
+          ...current,
+        ]);
+        return;
+      }
+      setSpkXmlPatches((current) =>
+        upsertSpkDescriptorIdCoupledPatches(
+          current,
+          descriptorField,
+          containerField,
+          filePath,
+          normalized,
+          containerDecimal,
+        ),
+      );
+      return;
+    }
+
+    setSpkXmlPatches((current) => upsertSpkXmlFieldPatch(current, field, filePath, normalized));
+  }
+
+  function handleAppendLog(entry: LogEntry) {
+    setLogs((current) => [entry, ...current]);
+  }
+
   function handleSelectFile(fileId: string) {
+    if (activeTool === "spk-coverage") {
+      return;
+    }
+
+    if (activeTool === "spk-xml") {
+      setSpkToolState((current) => ({
+        ...current,
+        selectedFileId: fileId,
+        selectedObjectIndex: null,
+      }));
+      return;
+    }
+
     if (activeTool === "weapon-xml") {
       setWeaponSelectedFileId(fileId);
       return;
@@ -988,6 +1335,17 @@ export default function App() {
     newValue: string,
   ) {
     if (!workspaceRoot) {
+      return;
+    }
+
+    const deploadPath = getEntityDepLoadWorkspacePath(workspaceRoot);
+    if (
+      deploadPath &&
+      hasOpenSpkDeploadPatchesForFile(spkDeploadPatches, deploadPath)
+    ) {
+      const message = buildOpenSpkDeploadPatchesBlockMessage();
+      setLogs((current) => [{ level: "error", message }, ...current]);
+      setValidations([{ status: "error", message }]);
       return;
     }
 
@@ -1073,6 +1431,19 @@ export default function App() {
       };
     }
 
+    const deploadPath = getEntityDepLoadWorkspacePath(workspaceRoot);
+    if (
+      deploadPath &&
+      hasOpenSpkDeploadPatchesForFile(spkDeploadPatches, deploadPath)
+    ) {
+      return {
+        ok: false,
+        errors: [buildOpenSpkDeploadPatchesBlockMessage()],
+        mergedDeploadPatches: entityDeploadPatches,
+        infoMessages: [],
+      };
+    }
+
     const attributePatches = filterPatchesReferencingPath(entityPatches, filePath).filter(
       (patch) => !isEntityTemplateInsertPatch(patch),
     );
@@ -1120,6 +1491,76 @@ export default function App() {
     }
 
     return { ok: errors.length === 0, errors, mergedDeploadPatches: mergedDepload, infoMessages };
+  }
+
+  async function reconcileSpkDeploadBeforeSave(
+    filePath: string,
+  ): Promise<{
+    ok: boolean;
+    errors: string[];
+    mergedDeploadPatches: Map<string, TextPatch>;
+    infoMessages: string[];
+  }> {
+    if (!workspaceRoot) {
+      return {
+        ok: false,
+        errors: ["No workspace loaded."],
+        mergedDeploadPatches: spkDeploadPatches,
+        infoMessages: [],
+      };
+    }
+
+    const deplogPath = getSpkDeploadWorkspacePath(workspaceRoot);
+    if (!deplogPath) {
+      return {
+        ok: true,
+        errors: [],
+        mergedDeploadPatches: spkDeploadPatches,
+        infoMessages: [],
+      };
+    }
+
+    const xmlPatches = filterPatchesReferencingPath(spkXmlPatches, filePath);
+    const pendingDeplogPatches = filterPatchesReferencingPath(spkDeploadPatches, deplogPath);
+
+    try {
+      const report = await reconcileSpkSoundDeploadForSave(
+        workspaceRoot,
+        filePath,
+        xmlPatches,
+        pendingDeplogPatches,
+      );
+
+      if (report.blocked || report.blocking_error) {
+        return {
+          ok: false,
+          errors: [report.blocking_error ?? "SPK depload reconcile blocked."],
+          mergedDeploadPatches: spkDeploadPatches,
+          infoMessages: report.warnings,
+        };
+      }
+
+      let mergedDepload = clearSpkDeploadPreparePatchesForFile(spkDeploadPatches, deplogPath);
+      if (report.patches.length > 0) {
+        mergedDepload = mergePatches(mergedDepload, report.patches);
+      }
+
+      const infoMessages = [...report.warnings];
+      const previousContainer = report.previous_container_hash ?? "—";
+      infoMessages.push(
+        `SPK depload reconcile: id ${report.disk_spk_id} -> ${report.exported_spk_id}, container ${previousContainer} -> ${report.container_hash}, refs defaultEvent=[${report.default_event_ids.join(", ")}] eventRef=[${report.event_ref_ids.join(", ")}]`,
+      );
+
+      return { ok: true, errors: [], mergedDeploadPatches: mergedDepload, infoMessages };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        errors: [message],
+        mergedDeploadPatches: spkDeploadPatches,
+        infoMessages: [],
+      };
+    }
   }
 
   function buildAutoDisEntityIdLogEntries(autoDisResult: AutoDisEntityIdResult): LogEntry[] {
@@ -1285,6 +1726,23 @@ export default function App() {
     return selected;
   }
 
+  async function resolveEntitySpkSourcePath(): Promise<string | null> {
+    const selected = await open({
+      multiple: false,
+      title: "Select SPK file for sound link",
+      filters: [{ name: "SPK", extensions: ["spk"] }],
+      defaultPath: entityLinkedSpkPath ?? workspaceRoot ?? undefined,
+    });
+    if (typeof selected !== "string") {
+      return null;
+    }
+
+    const fileName = basenameFromPath(selected);
+    setEntityLinkedSpkPath(selected);
+    setEntityLinkedSpkFileName(fileName);
+    return selected;
+  }
+
   function buildEntityFileModelPatchLabel(
     selectedEntityIndex: number,
     row: EntityInspectorFieldRow,
@@ -1376,6 +1834,75 @@ export default function App() {
           {
             level: "info",
             message: `Entity link prepared: ${pathResult.gamePath} from ${sourceFileName} → ${patchLabel} (${spacedValue}).`,
+          },
+          ...current,
+        ]);
+        void syncEntityDeploadAfterAttributeEdit(row, span, span.value, spacedValue);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setLogs((current) => [
+          { level: "error", message: `Entity-Link failed (${row.label}): ${message}` },
+          ...current,
+        ]);
+      }
+      return;
+    }
+
+    if (isSpkFileEntityLinkSource(linkSource)) {
+      const sourcePath = await resolveEntitySpkSourcePath();
+      if (!sourcePath) {
+        return;
+      }
+
+      const sourceFileName = basenameFromPath(sourcePath);
+      const parseResult = parseSpkIdFromFileName(sourceFileName);
+      if (!parseResult.ok) {
+        setLogs((current) => [
+          {
+            level: "error",
+            message: `Entity-Link failed (${row.label}): ${parseResult.error}`,
+          },
+          ...current,
+        ]);
+        setValidations([{ status: "warning", message: `${row.label}: ${parseResult.error}` }]);
+        return;
+      }
+
+      try {
+        let spacedValue: string;
+        try {
+          spacedValue = formatSpkIdToEntitySoundBytes(parseResult.id);
+        } catch {
+          setLogs((current) => [
+            {
+              level: "error",
+              message: `Entity-Link failed (${row.label}): SPK id ${parseResult.id} has invalid hex format.`,
+            },
+            ...current,
+          ]);
+          return;
+        }
+
+        if (row.validationKind !== "missing") {
+          const validationError = getEntityAttributeValidationError(row.validationKind, spacedValue);
+          if (validationError) {
+            setLogs((current) => [
+              { level: "error", message: `Entity-Link failed (${row.label}): ${validationError}` },
+              ...current,
+            ]);
+            return;
+          }
+        }
+
+        const patchLabel = `EntityReference #${selectedEntityIndex + 1} / ${row.contextLabel ?? row.label}`;
+        setEntityPatches((current) =>
+          upsertEntityAttributePatch(current, span, filePath, patchLabel, spacedValue),
+        );
+        setValidations([{ status: "ok", message: `Entity link prepared for ${row.label}.` }]);
+        setLogs((current) => [
+          {
+            level: "info",
+            message: `Entity link prepared: ${parseResult.id} from ${sourceFileName} → ${row.label} (${spacedValue}).`,
           },
           ...current,
         ]);
@@ -1587,6 +2114,89 @@ export default function App() {
         const message = error instanceof Error ? error.message : String(error);
         setLogs((current) => [{ level: "error", message: `HashService failed: ${message}` }, ...current]);
       });
+  }
+
+  async function handleApplyItemLocalizationCustomText(
+    objectName: ItemLocalizationObjectName,
+    text: string,
+  ) {
+    const context = getCurrentItemFileContext();
+    if (!context) {
+      return;
+    }
+
+    const trimmedText = text.trim();
+    if (!trimmedText) {
+      return;
+    }
+
+    const localizationField = findItemLocalizationField(context.document.fields, objectName);
+    if (!localizationField) {
+      return;
+    }
+
+    const pendingKey = getLocalizationPendingKey(context.filePath, objectName);
+    const existingPending = localizationPendingEntries.get(pendingKey) ?? null;
+    const previousLineId = getFieldDisplayValue(itemPatches, localizationField, context.filePath).trim();
+    const savedEntry = savedCustomEntries.get(previousLineId) ?? null;
+    const row = buildItemLocalizationFieldRows(
+      context.document,
+      context.filePath,
+      itemPatches,
+      localizationIndex,
+      savedCustomEntries,
+      localizationPendingEntries,
+    ).find((candidate) => candidate.objectName === objectName);
+    const previousText = row?.resolvedText ?? null;
+
+    let lineId = existingPending?.lineId ?? savedEntry?.line_id ?? null;
+    const originalPath = appSettings.localization_original_file?.trim();
+    if (!lineId) {
+      if (!originalPath) {
+        setLogs((current) => [
+          {
+            level: "error",
+            message: "Cannot allocate localization LineId without Localization Original File in Settings.",
+          },
+          ...current,
+        ]);
+        return;
+      }
+
+      const start = appSettings.localization_id_start ?? DEFAULT_LOCALIZATION_ID_START;
+      const reservedIds = collectReservedLocalizationLineIds(
+        localizationIndex,
+        savedCustomEntries,
+        localizationPendingEntries,
+      );
+      try {
+        lineId = String(
+          await findNextFreeLocalizationLineId(originalPath, start, reservedIds),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setLogs((current) => [
+          { level: "error", message: `Localization LineId allocation failed: ${message}` },
+          ...current,
+        ]);
+        return;
+      }
+    }
+
+    setItemPatches((current) =>
+      upsertPatch(current, localizationField, context.filePath, lineId),
+    );
+    setLocalizationPendingEntries((current) =>
+      upsertLocalizationPendingEntry(current, {
+        key: pendingKey,
+        itemFilePath: context.filePath,
+        objectName,
+        lineId,
+        text: trimmedText,
+        previousLineId,
+        previousText,
+      }),
+    );
   }
 
   function handleItemFieldChange(field: XmlField, newValue: string) {
@@ -1895,6 +2505,370 @@ export default function App() {
     }
   }
 
+  async function saveSpkXmlPatchesOnly(): Promise<SaveReport | null> {
+    const selectedFile = files.find((file) => file.id === spkToolState.selectedFileId) ?? null;
+    const filePath = getSpkWorkspaceSavePath(selectedFile);
+    if (!filePath) {
+      return null;
+    }
+
+    const pendingPatches = dedupePatchesBySpan(filterPatchesReferencingPath(spkXmlPatches, filePath));
+    if (pendingPatches.length === 0) {
+      return null;
+    }
+
+    const report = await savePatches(remapPatchFilePaths(pendingPatches, filePath));
+    setSpkXmlPatches((current) => clearPatchesReferencingPath(current, filePath));
+    setValidations(toValidationEntries(report.validations));
+
+    const updatedDocument = await indexXmlFile(filePath);
+    const summaries = updatedDocument.spk_xml_index?.objects ?? [];
+    setSpkToolState((current) => ({
+      ...current,
+      document: updatedDocument,
+      selectedObjectIndex: resolveSpkObjectSelectionAfterReload(
+        summaries,
+        current.selectedObjectIndex,
+      ),
+      indexError: null,
+      isLoadingIndex: false,
+    }));
+    return report;
+  }
+
+  async function handleSaveSpkXml() {
+    if (isSaving) {
+      return;
+    }
+    const selectedFile = files.find((file) => file.id === spkToolState.selectedFileId) ?? null;
+    const filePath = getSpkWorkspaceSavePath(selectedFile);
+    const deplogPath = getSpkDeploadWorkspacePath(workspaceRoot);
+    const hasXml = filePath != null && hasOpenSpkXmlPatchesForFile(spkXmlPatches, filePath);
+    const hasDeplog =
+      deplogPath != null && hasOpenSpkDeploadPatchesForFile(spkDeploadPatches, deplogPath);
+    if (!hasXml && !hasDeplog) {
+      return;
+    }
+
+    if (
+      hasDeplog &&
+      deplogPath &&
+      hasOpenEntityDeploadPatchesForFile(entityDeploadPatches, deplogPath)
+    ) {
+      const message = buildOpenEntityDeploadPatchesBlockMessage();
+      setLogs((current) => [{ level: "error", message }, ...current]);
+      setValidations([{ status: "error", message }]);
+      return;
+    }
+
+    const pendingRenameId =
+      hasXml && selectedFile && spkToolState.document
+        ? resolvePendingSpkDescriptorRenameId(
+            spkXmlPatches,
+            filePath!,
+            selectedFile.name,
+            spkToolState.document,
+          )
+        : null;
+
+    let mergedDeplogPatches = spkDeploadPatches;
+    let hasDeplogAfterReconcile = hasDeplog;
+    if (filePath && (hasXml || hasDeplog)) {
+      const reconcile = await reconcileSpkDeploadBeforeSave(filePath);
+      for (const message of reconcile.infoMessages) {
+        setLogs((current) => [{ level: "info", message }, ...current]);
+      }
+      if (!reconcile.ok) {
+        const abortMessage = `SPK save aborted: ${reconcile.errors.join(" ")}`;
+        setLogs((current) => [{ level: "error", message: abortMessage }, ...current]);
+        setValidations(reconcile.errors.map((message) => ({ status: "error" as const, message })));
+        return;
+      }
+      mergedDeplogPatches = reconcile.mergedDeploadPatches;
+      setSpkDeploadPatches(mergedDeplogPatches);
+      hasDeplogAfterReconcile =
+        deplogPath != null &&
+        filterPatchesReferencingPath(mergedDeplogPatches, deplogPath).length > 0;
+    }
+
+    setIsSaving(true);
+    let xmlSaved = false;
+    try {
+      if (hasXml) {
+        const xmlReport = await saveSpkXmlPatchesOnly();
+        if (xmlReport) {
+          xmlSaved = true;
+          setLogs((current) => [
+            {
+              level: "info",
+              message: `Saved SPK XML ${xmlReport.changed_files.length} file(s), created ${xmlReport.backups.length} backup(s).`,
+            },
+            ...current,
+          ]);
+        }
+
+        if (pendingRenameId && workspaceRoot && filePath) {
+          try {
+            const renameReport = await renameWorkspaceSpkXmlFile(
+              workspaceRoot,
+              filePath,
+              pendingRenameId,
+            );
+            if (renameReport.renamed) {
+              await refreshWorkspaceInPlace(workspaceRoot, {
+                preferredPath: renameReport.new_file_path,
+                activateTool: "spk-xml",
+              });
+              setLogs((current) => [
+                { level: "info", message: `Renamed SPK XML file to ${renameReport.file_name}.` },
+                ...current,
+              ]);
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setLogs((current) => [
+              { level: "error", message: `SPK XML rename after save failed: ${message}` },
+              ...current,
+            ]);
+            setValidations([{ status: "error", message }]);
+          }
+        }
+      }
+
+      if (hasDeplogAfterReconcile) {
+        const deplogReport = await saveSpkDeploadPatchesOnly(mergedDeplogPatches);
+        if (deplogReport) {
+          setLogs((current) => [
+            {
+              level: "info",
+              message: `Saved SPK depload (${deplogReport.changed_files.length} file(s), ${deplogReport.backups.length} backup(s)).`,
+            },
+            ...current,
+          ]);
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (xmlSaved && hasDeplogAfterReconcile) {
+        const partialMessage = `SPK XML saved, but Depload save failed: ${message}`;
+        setLogs((current) => [{ level: "error", message: partialMessage }, ...current]);
+        setValidations([{ status: "error", message: partialMessage }]);
+      } else {
+        setLogs((current) => [{ level: "error", message }, ...current]);
+        setValidations([{ status: "error", message }]);
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function refreshSpkDeploadStatus() {
+    if (!workspaceRoot) {
+      setSpkDeploadStatus(null);
+      return;
+    }
+    try {
+      const status = await inspectSpkWorkspaceDepload(workspaceRoot);
+      setSpkDeploadStatus(status);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLogs((current) => [{ level: "warn", message: `SPK depload inspect: ${message}` }, ...current]);
+      setSpkDeploadStatus(null);
+    }
+  }
+
+  async function handleSelectSpkWorkspaceSourceSpk() {
+    const selected = await open({
+      multiple: false,
+      title: "Select source SPK file",
+      filters: [{ name: "SPK", extensions: ["spk"] }],
+    });
+    if (typeof selected !== "string") {
+      return;
+    }
+    setSpkWorkspaceSourceSpkPath(selected);
+    setLogs((current) => [
+      { level: "info", message: `SPK workspace source selected: ${selected}` },
+      ...current,
+    ]);
+  }
+
+  async function exportSpkFromWorkspaceAt(outputPath: string): Promise<SpkExportFileReport | null> {
+    const selectedFile = files.find((file) => file.id === spkToolState.selectedFileId) ?? null;
+    const xmlPath = getSpkWorkspaceSavePath(selectedFile);
+    if (!xmlPath || !spkWorkspaceSourceSpkPath || isSaving) {
+      return null;
+    }
+    if (hasOpenSpkXmlPatchesForFile(spkXmlPatches, xmlPath)) {
+      setLogs((current) => [
+        {
+          level: "warn",
+          message: "Save SPK XML before export — open SPK XML patches block export.",
+        },
+        ...current,
+      ]);
+      return null;
+    }
+
+    setIsSaving(true);
+    try {
+      const report = await exportSpkFromSavedXml(xmlPath, spkWorkspaceSourceSpkPath, outputPath);
+      if (report.output_written) {
+        setLogs((current) => [
+          {
+            level: "info",
+            message: `SPK exported from saved XML: ${report.output_path} (${report.bytes_written} bytes)`,
+          },
+          ...current,
+        ]);
+      } else {
+        const blocked = report.flow.export.blocked_reason ?? report.flow.export.overall_status;
+        setLogs((current) => [{ level: "warn", message: `SPK export blocked: ${blocked}` }, ...current]);
+      }
+      setValidations(
+        report.flow.semantic_validation
+          ? [
+              {
+                status: report.flow.semantic_validation.passed ? "ok" : "warning",
+                message: `Semantic validation: ${report.flow.semantic_validation.passed ? "passed" : "failed"} (${report.flow.semantic_validation.unchanged_object_count} unchanged, ${report.flow.semantic_validation.changed_object_count} changed)`,
+              },
+            ]
+          : [],
+      );
+      return report;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLogs((current) => [{ level: "error", message: `SPK export failed: ${message}` }, ...current]);
+      return null;
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function runPrepareSpkSoundDepload(
+    input: SpkSoundDeploadInput,
+    applyPatches: boolean,
+  ): Promise<PrepareSpkSoundDeploadReport | null> {
+    if (!workspaceRoot) {
+      return null;
+    }
+    const deplogPath = getSpkDeploadWorkspacePath(workspaceRoot);
+    if (!deplogPath) {
+      return null;
+    }
+    try {
+      await handlePrepareSpkDeploadBasis();
+      const filteredPending = filterPatchesReferencingPath(spkDeploadPatches, deplogPath);
+      const report = await prepareSpkSoundDepload(
+        workspaceRoot,
+        input.exportedSpkId,
+        input.spkXmlPath,
+        filteredPending,
+      );
+      if (applyPatches) {
+        setSpkLastPrepareSoundReport(report);
+        for (const warning of report.warnings) {
+          setLogs((current) => [{ level: "info", message: `SPK sound depload: ${warning}` }, ...current]);
+        }
+        if (report.blocked) {
+          setLogs((current) => [
+            {
+              level: "error",
+              message: report.blocking_error ?? "Prepare sound depload blocked",
+            },
+            ...current,
+          ]);
+          return report;
+        }
+        setSpkDeploadPatches((current) => {
+          const cleared = clearSpkDeploadPreparePatchesForFile(current, deplogPath);
+          return mergePatches(cleared, report.patches);
+        });
+        setLogs((current) => [
+          {
+            level: "info",
+            message: `Prepared ${report.patches.length} SPK depload patch(es) for ${deplogPath}`,
+          },
+          ...current,
+        ]);
+      }
+      return report;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (applyPatches) {
+        setLogs((current) => [{ level: "error", message: `Prepare sound depload failed: ${message}` }, ...current]);
+      }
+      throw error;
+    }
+  }
+
+  async function handlePreviewSpkSoundDepload(
+    input: SpkSoundDeploadInput,
+  ): Promise<PrepareSpkSoundDeploadReport | null> {
+    return runPrepareSpkSoundDepload(input, false);
+  }
+
+  async function handleSpkWorkspaceExportConfirm(
+    outputPath: string,
+    deploadInput: SpkSoundDeploadInput | null,
+  ): Promise<SpkCombinedExportResult> {
+    const exportReport = await exportSpkFromWorkspaceAt(outputPath);
+    let deploadReport: PrepareSpkSoundDeploadReport | null = null;
+    if (deploadInput && exportReport?.output_written) {
+      deploadReport = await runPrepareSpkSoundDepload(deploadInput, true);
+    }
+    return { exportReport, deploadReport };
+  }
+
+  async function handlePrepareSpkDeploadBasis() {
+    if (!workspaceRoot) {
+      return;
+    }
+    try {
+      const report = await prepareSpkWorkspaceDeploadBasis(
+        workspaceRoot,
+        patchesToArray(spkDeploadPatches),
+      );
+      for (const warning of report.warnings) {
+        setLogs((current) => [{ level: "info", message: `SPK depload: ${warning}` }, ...current]);
+      }
+      if (report.blocked) {
+        setLogs((current) => [
+          {
+            level: "error",
+            message: report.blocking_error ?? "SPK depload basis prepare blocked",
+          },
+          ...current,
+        ]);
+        return;
+      }
+      await refreshSpkDeploadStatus();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLogs((current) => [{ level: "error", message: `SPK depload basis failed: ${message}` }, ...current]);
+    }
+  }
+
+  async function saveSpkDeploadPatchesOnly(
+    patchesMap: Map<string, TextPatch> = spkDeploadPatches,
+  ): Promise<SaveReport | null> {
+    const deplogPath = getSpkDeploadWorkspacePath(workspaceRoot);
+    if (!deplogPath) {
+      return null;
+    }
+    const pendingPatches = dedupePatchesBySpan(
+      filterPatchesReferencingPath(patchesMap, deplogPath),
+    );
+    if (pendingPatches.length === 0) {
+      return null;
+    }
+    const report = await savePatches(remapPatchFilePaths(pendingPatches, deplogPath));
+    setSpkDeploadPatches((current) => clearPatchesReferencingPath(current, deplogPath));
+    setValidations(toValidationEntries(report.validations));
+    await refreshSpkDeploadStatus();
+    return report;
+  }
+
   function getCurrentItemFileContext(): {
     document: XmlDocumentIndex;
     filePath: string;
@@ -2106,10 +3080,11 @@ export default function App() {
 
     const hasItemPatches = filterPatchesReferencingPath(itemPatches, context.filePath).length > 0;
     const hasAssignmentPatches = itemListPatches.size > 0;
+    const hasLocalizationPending = localizationPendingEntries.size > 0;
 
-    if (!hasItemPatches && !hasAssignmentPatches) {
+    if (!hasItemPatches && !hasAssignmentPatches && !hasLocalizationPending) {
       setLogs((current) => [
-        { level: "warn", message: "No item or assignment patches to save." },
+        { level: "warn", message: "No item, assignment, or localization changes to save." },
         ...current,
       ]);
       return;
@@ -2123,7 +3098,13 @@ export default function App() {
       itemPatches,
       itemListPatches,
       itemAssignmentState,
-      { includeAssignment: hasAssignmentPatches },
+      {
+        includeAssignment: hasAssignmentPatches,
+        includeLocalization: hasLocalizationPending,
+      },
+      savedCustomEntries,
+      localizationPendingEntries,
+      customEntriesLoadError,
     );
     if (!validation.ok) {
       showItemSaveValidationErrors(validation.errors);
@@ -2132,6 +3113,7 @@ export default function App() {
 
     setIsSaving(true);
     let itemSaved = false;
+    let localizationSaved = false;
     let itemBackupCount = 0;
     try {
       if (hasItemPatches) {
@@ -2193,6 +3175,21 @@ export default function App() {
           ...current,
         ]);
       }
+
+      if (hasLocalizationPending && workspaceRoot) {
+        const entries = mergeCustomEntriesForSave(savedCustomEntries, localizationPendingEntries);
+        const localizationReport = await saveWorkspaceCustomEntries(workspaceRoot, entries);
+        localizationSaved = true;
+        setLocalizationPendingEntries(new Map());
+        await refreshWorkspaceCustomEntries(workspaceRoot);
+        setLogs((current) => [
+          {
+            level: "info",
+            message: `Custom localization saved (${localizationReport.entry_count} entries): ${localizationReport.file_path}`,
+          },
+          ...current,
+        ]);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (itemSaved && hasAssignmentPatches) {
@@ -2200,6 +3197,22 @@ export default function App() {
           {
             level: "error",
             message: `Item XML saved, category/shop update failed: ${message}`,
+          },
+          ...current,
+        ]);
+      } else if (itemSaved && hasLocalizationPending && !localizationSaved) {
+        setLogs((current) => [
+          {
+            level: "error",
+            message: `Item XML saved, custom localization save failed: ${message}`,
+          },
+          ...current,
+        ]);
+      } else if ((itemSaved || localizationSaved) && hasLocalizationPending && !localizationSaved) {
+        setLogs((current) => [
+          {
+            level: "error",
+            message: `Partial save succeeded, custom localization save failed: ${message}`,
           },
           ...current,
         ]);
@@ -2229,6 +3242,234 @@ export default function App() {
     return scan;
   }
 
+  function applySafeWorkspaceRenames(renameHints: WorkspaceFileRenameHint[]) {
+    if (renameHints.length === 0) {
+      return;
+    }
+    setPatches((current) => {
+      let next = current;
+      for (const hint of renameHints) {
+        next = remapPatchesForFile(next, hint.old_path, hint.new_path);
+      }
+      return next;
+    });
+    setItemPatches((current) => {
+      let next = current;
+      for (const hint of renameHints) {
+        next = remapPatchesForFile(next, hint.old_path, hint.new_path);
+      }
+      return next;
+    });
+    setEntityPatches((current) => {
+      let next = current;
+      for (const hint of renameHints) {
+        next = remapPatchesForFile(next, hint.old_path, hint.new_path);
+      }
+      return next;
+    });
+    setEntityDeploadPatches((current) => {
+      let next = current;
+      for (const hint of renameHints) {
+        next = remapPatchesForFile(next, hint.old_path, hint.new_path);
+      }
+      return next;
+    });
+    setSpkXmlPatches((current) => {
+      let next = current;
+      for (const hint of renameHints) {
+        next = remapPatchesForFile(next, hint.old_path, hint.new_path);
+      }
+      return next;
+    });
+    setSpkDeploadPatches((current) => {
+      let next = current;
+      for (const hint of renameHints) {
+        next = remapPatchesForFile(next, hint.old_path, hint.new_path);
+      }
+      return next;
+    });
+  }
+
+  function logMissingPatchSourceWarnings(
+    root: string,
+    workspaceFiles: WorkspaceFile[],
+    patchMaps: Map<string, TextPatch>[],
+  ) {
+    const missingPaths = collectWorkspacePatchPathsWithMissingSources(root, workspaceFiles, patchMaps);
+    if (missingPaths.length === 0) {
+      return;
+    }
+    setLogs((current) => [
+      ...missingPaths.map((path) => ({
+        level: "warn" as const,
+        message: `Pending patches reference missing file: ${path}`,
+      })),
+      ...current,
+    ]);
+  }
+
+  async function refreshWorkspaceInPlace(
+    root: string,
+    options: RefreshWorkspaceInPlaceOptions = {},
+  ) {
+    const renameHints = options.renameHints ?? [];
+    if (renameHints.length > 0) {
+      applySafeWorkspaceRenames(renameHints);
+    }
+
+    const currentFiles = filesRef.current;
+    let weaponPath =
+      currentFiles.find((file) => file.id === weaponSelectedFileIdRef.current)?.path ?? null;
+    let itemPath =
+      currentFiles.find((file) => file.id === itemToolStateRef.current.selectedFileId)?.path ??
+      null;
+    let entityPath =
+      currentFiles.find((file) => file.id === entityToolStateRef.current.selectedFileId)?.path ??
+      null;
+    let spkPath =
+      currentFiles.find((file) => file.id === spkToolStateRef.current.selectedFileId)?.path ??
+      null;
+
+    weaponPath = remapSelectionPathForRenames(weaponPath, renameHints);
+    itemPath = remapSelectionPathForRenames(itemPath, renameHints);
+    entityPath = remapSelectionPathForRenames(entityPath, renameHints);
+    spkPath = remapSelectionPathForRenames(spkPath, renameHints);
+
+    const preferredPath = options.preferredPath ?? null;
+
+    try {
+      const scan = await scanWorkspace(root, false);
+      setWorkspaceRoot(scan.root);
+      setFiles(scan.files);
+      setValidations(toValidationEntries(scan.validations));
+
+      if (preferredPath) {
+        const preferredFile = scan.files.find((file) =>
+          pathsReferToSameFile(file.path, preferredPath),
+        );
+        if (preferredFile && isSpkWorkspaceFile(preferredFile)) {
+          setSpkToolState((current) => ({
+            ...current,
+            selectedFileId: preferredFile.id,
+            selectedObjectIndex: null,
+            document: null,
+            indexError: null,
+            isLoadingIndex: false,
+          }));
+        }
+      } else {
+        setWeaponSelectedFileId(resolveWorkspaceFileIdByPath(scan.files, weaponPath));
+        setItemToolState((current) => ({
+          ...current,
+          selectedFileId: resolveWorkspaceFileIdByPath(scan.files, itemPath),
+        }));
+        setEntityToolState((current) => ({
+          ...current,
+          selectedFileId: resolveWorkspaceFileIdByPath(scan.files, entityPath),
+        }));
+        setSpkToolState((current) => ({
+          ...current,
+          selectedFileId: resolveWorkspaceFileIdByPath(scan.files, spkPath),
+        }));
+      }
+
+      if (options.activateTool) {
+        setActiveTool(options.activateTool);
+      }
+
+      logMissingPatchSourceWarnings(root, scan.files, [
+        patchesRef.current,
+        itemPatchesRef.current,
+        entityPatchesRef.current,
+        entityDeploadPatchesRef.current,
+        spkXmlPatchesRef.current,
+        spkDeploadPatchesRef.current,
+      ]);
+
+      return scan;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLogs((current) => [
+        { level: "error", message: `Workspace auto-refresh failed: ${message}` },
+        ...current,
+      ]);
+      return null;
+    }
+  }
+
+  refreshWorkspaceInPlaceRef.current = refreshWorkspaceInPlace;
+
+  const runAutoWorkspaceRefresh = useCallback(async (renameHints: WorkspaceFileRenameHint[] = []) => {
+    const root = workspaceRootRef.current;
+    if (!root) {
+      return;
+    }
+
+    if (autoRefreshInProgressRef.current) {
+      autoRefreshQueuedRef.current = renameHints;
+      return;
+    }
+
+    autoRefreshInProgressRef.current = true;
+    try {
+      await refreshWorkspaceInPlaceRef.current(root, { renameHints });
+    } finally {
+      autoRefreshInProgressRef.current = false;
+      const queued = autoRefreshQueuedRef.current;
+      autoRefreshQueuedRef.current = null;
+      if (queued) {
+        await runAutoWorkspaceRefresh(queued);
+      }
+    }
+  }, []);
+
+  function handleSpkConverterXmlSaved(savedPath: string) {
+    if (!workspaceRoot || !isPathUnderWorkspaceRoot(savedPath, workspaceRoot)) {
+      return;
+    }
+    void refreshWorkspaceInPlace(workspaceRoot, {
+      preferredPath: savedPath,
+      activateTool: "spk-xml",
+    });
+  }
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    void listen<WorkspaceFilesChangedEvent>("workspace-files-changed", (event) => {
+      if (cancelled) {
+        return;
+      }
+      const payload = event.payload;
+      if (payload.watch_generation !== workspaceWatchGenerationRef.current) {
+        return;
+      }
+      const root = workspaceRootRef.current;
+      if (!root || !pathsReferToSameFile(payload.workspace_root, root)) {
+        return;
+      }
+      void runAutoWorkspaceRefresh(payload.renames);
+    }).then((dispose) => {
+      if (!cancelled) {
+        unlisten = dispose;
+      } else {
+        dispose();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [runAutoWorkspaceRefresh]);
+
+  useEffect(() => {
+    return () => {
+      void stopWorkspaceWatch().catch(() => {});
+    };
+  }, []);
+
   async function openWorkspace() {
     const selected = await open({
       directory: true,
@@ -2241,11 +3482,23 @@ export default function App() {
 
     setIsScanning(true);
     try {
+      await stopWorkspaceWatch().catch(() => {});
       const scan = await refreshWorkspace(selected);
+      await refreshWorkspaceCustomEntries(scan.root);
+      const generation = await startWorkspaceWatch(scan.root);
+      workspaceWatchGenerationRef.current = generation;
       setPatches(new Map());
       setItemPatches(new Map());
+      setLocalizationPendingEntries(new Map());
+      setSavedCustomEntries(new Map());
+      setCustomEntriesLoadError(null);
       setEntityPatches(new Map());
       setEntityDeploadPatches(new Map());
+      setSpkXmlPatches(new Map());
+      setSpkDeploadPatches(new Map());
+      setSpkWorkspaceSourceSpkPath(null);
+      setSpkDeploadStatus(null);
+      setSpkLastPrepareSoundReport(null);
       resetItemAssignmentState();
       setItemLinkedWeaponParamFileName(null);
       setItemToolState({
@@ -2257,6 +3510,13 @@ export default function App() {
       setEntityToolState({
         selectedFileId: null,
         selectedEntityIndex: null,
+        document: null,
+        isLoadingIndex: false,
+        indexError: null,
+      });
+      setSpkToolState({
+        selectedFileId: null,
+        selectedObjectIndex: null,
         document: null,
         isLoadingIndex: false,
         indexError: null,
@@ -2499,13 +3759,22 @@ export default function App() {
       }
       setIsEntityTemplatePickerOpen(false);
       setSelectedEntityTemplateIds([]);
-      setLogs((current) => [
+      const logEntries: { level: "info" | "warn" | "error"; message: string }[] = [
         {
           level: "info",
           message: `${report.message} The change is visible in the Entity Diff. Save it with Save Entity Library XML.`,
         },
-        ...current,
-      ]);
+      ];
+      if (report.depload_message) {
+        logEntries.push({ level: "warn", message: report.depload_message });
+      }
+      for (const status of report.depload_statuses) {
+        logEntries.push({
+          level: status.status === "missing_reference" ? "warn" : "info",
+          message: `Depload container ${status.container_id} (${status.template_name}): ${status.status}`,
+        });
+      }
+      setLogs((current) => [...logEntries, ...current]);
       setValidations([{ status: "ok", message: report.message }]);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2552,27 +3821,48 @@ export default function App() {
         workspaceRoot,
         report.created_file_path,
       );
+      const deploadPath = getEntityDepLoadWorkspacePath(workspaceRoot);
+      if (report.depload_patches.length > 0 && deploadPath) {
+        setEntityDeploadPatches((current) => {
+          let next = clearEntityDepLoadInsertPatchesForFile(current, deploadPath);
+          next = mergePatches(next, report.depload_patches);
+          return next;
+        });
+      }
       setIsEntityTemplatePickerOpen(false);
       setSelectedEntityTemplateIds([]);
-      setLogs((current) => [
+      const logEntries: { level: "info" | "warn" | "error"; message: string }[] = [
         {
           level: "info",
           message: `Workspace Entity Library created: libraries/Weapons.xml (${report.entity_count} EntityReference(s)).`,
         },
-        ...(report.created_depload_path
-          ? [
-              {
-                level: "info" as const,
-                message: `Workspace Depload created: ${report.created_depload_path}`,
-              },
-            ]
-          : []),
-        {
+      ];
+      if (report.created_depload_path) {
+        logEntries.push({
           level: "info",
-          message: `Scanned ${scan.files.length} XML files and ${scan.references.length} hash references.`,
-        },
-        ...current,
-      ]);
+          message: `Workspace Depload created: ${report.created_depload_path}`,
+        });
+      } else if (report.depload_patches.length > 0) {
+        logEntries.push({
+          level: "info",
+          message:
+            "Prepared Depload container insert(s) for the new EntityReference(s). The change is visible in the Entity Depload Diff. Save it with Save Entity Library XML.",
+        });
+      }
+      if (report.depload_message) {
+        logEntries.push({ level: "warn", message: report.depload_message });
+      }
+      for (const status of report.depload_statuses) {
+        logEntries.push({
+          level: status.status === "missing_reference" ? "warn" : "info",
+          message: `Depload container ${status.container_id} (${status.template_name}): ${status.status}`,
+        });
+      }
+      logEntries.push({
+        level: "info",
+        message: `Scanned ${scan.files.length} XML files and ${scan.references.length} hash references.`,
+      });
+      setLogs((current) => [...logEntries, ...current]);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setLogs((current) => [{ level: "error", message }, ...current]);
@@ -2612,6 +3902,12 @@ export default function App() {
     setItemOriginalsRootDraft(appSettings.item_originals_root ?? "");
     setEntityLibraryPackToolDraft(appSettings.entity_library_pack_tool_path ?? "");
     setDeploadPackToolDraft(appSettings.depload_pack_tool_path ?? "");
+    setLocalizationOriginalFileDraft(appSettings.localization_original_file ?? "");
+    setLocalizationPackToolDraft(appSettings.localization_pack_tool_path ?? "");
+    setLocalizationIdStartDraft(
+      String(appSettings.localization_id_start ?? DEFAULT_LOCALIZATION_ID_START),
+    );
+    setEnableSpkCoverageToolDraft(appSettings.enable_spk_coverage_testing_tool === true);
     setIsSettingsOpen(true);
   }
 
@@ -2676,6 +3972,31 @@ export default function App() {
     }
   }
 
+  async function browseLocalizationOriginalFilePath() {
+    const selected = await open({
+      multiple: false,
+      title: "Select localization original file",
+      filters: [{ name: "XML", extensions: ["xml"] }],
+    });
+    if (typeof selected === "string") {
+      setLocalizationOriginalFileDraft(selected);
+    }
+  }
+
+  async function browseLocalizationPackToolPath() {
+    const selected = await open({
+      multiple: false,
+      title: "Select localization pack batch file",
+      filters: [
+        { name: "Batch", extensions: ["bat", "cmd"] },
+        { name: "Executable", extensions: ["exe"] },
+      ],
+    });
+    if (typeof selected === "string") {
+      setLocalizationPackToolDraft(selected);
+    }
+  }
+
   async function handleSaveSettings() {
     if (isSavingSettings) {
       return;
@@ -2683,6 +4004,7 @@ export default function App() {
 
     setIsSavingSettings(true);
     setSettingsStatus(null);
+    const parsedLocalizationIdStart = Number.parseInt(localizationIdStartDraft.trim(), 10);
     const nextSettings: AppSettings = {
       gibbed_packing_tool_path: settingsDraft.trim() || null,
       custom_pack_output_folder: outputFolderDraft.trim() || null,
@@ -2690,14 +4012,24 @@ export default function App() {
       depload_pack_tool_path: deploadPackToolDraft.trim() || null,
       entity_depload_name_prefix: appSettings.entity_depload_name_prefix,
       item_originals_root: itemOriginalsRootDraft.trim() || null,
+      localization_original_file: localizationOriginalFileDraft.trim() || null,
+      localization_pack_tool_path: localizationPackToolDraft.trim() || null,
+      localization_id_start: Number.isNaN(parsedLocalizationIdStart)
+        ? DEFAULT_LOCALIZATION_ID_START
+        : parsedLocalizationIdStart,
+      enable_spk_coverage_testing_tool: enableSpkCoverageToolDraft,
     };
 
     try {
       await saveAppSettings(nextSettings);
       setAppSettings(nextSettings);
+      if (!enableSpkCoverageToolDraft && activeTool === "spk-coverage") {
+        setActiveTool("weapon-xml");
+      }
       setSettingsStatus({ status: "ok", message: "Settings saved." });
       setIsSettingsOpen(false);
       setLogs((current) => [{ level: "info", message: "App settings saved." }, ...current]);
+      void refreshLocalizationIndex(nextSettings.localization_original_file);
       if (isItemPackPickerOpen && nextSettings.item_originals_root?.trim()) {
         void refreshItemPackValidation(nextSettings.item_originals_root);
       } else if (isItemPackPickerOpen) {
@@ -2842,6 +4174,25 @@ export default function App() {
       return;
     }
 
+    if (savedCustomEntries.size > 0) {
+      if (!appSettings.localization_original_file?.trim()) {
+        const message =
+          "Item pack blocked: saved custom localization entries require Localization Original File in Settings.";
+        setItemPackStatus({ status: "error", message });
+        setValidations([{ status: "warning", message }]);
+        setLogs((current) => [{ level: "warn", message }, ...current]);
+        return;
+      }
+      if (!appSettings.localization_pack_tool_path?.trim()) {
+        const message =
+          "Item pack blocked: saved custom localization entries require Localization Pack Tool in Settings.";
+        setItemPackStatus({ status: "error", message });
+        setValidations([{ status: "warning", message }]);
+        setLogs((current) => [{ level: "warn", message }, ...current]);
+        return;
+      }
+    }
+
     const stagingFilePaths = collectSavedStagingPaths();
 
     setIsItemPacking(true);
@@ -2854,17 +4205,49 @@ export default function App() {
         stagingFilePaths,
       );
       setItemPackReport(report);
-      const success = report.exit_code === 0 && report.lib_steps.every((step) => step.exit_code === 0);
+      const libSuccess = report.lib_steps.every((step) => step.exit_code === 0);
+      const mergeStep = report.localization_merge_step;
+      const packStep = report.localization_pack_step;
+      const localizationSkipped = Boolean(mergeStep?.skipped && packStep?.skipped);
+      const localizationSuccess =
+        localizationSkipped ||
+        Boolean(
+          mergeStep?.success &&
+            packStep &&
+            !packStep.skipped &&
+            packStep.exit_code === 0,
+        );
+      const localizationPartial =
+        !localizationSkipped &&
+        Boolean(mergeStep?.success && packStep && !packStep.skipped && packStep.exit_code !== 0);
+      const success = report.exit_code === 0 && libSuccess && localizationSuccess;
       const outputHint =
         report.output_files.length > 0
           ? ` Files: ${report.output_files.join(", ")}`
           : "";
-      const message = success
+      let message = success
         ? `Item pack completed (exit code ${report.exit_code}). Output folder: ${report.output_folder}.${outputHint}`
         : `Item pack failed (exit code ${report.exit_code}).`;
-      setItemPackStatus({ status: success ? "ok" : "error", message });
-      setValidations([{ status: success ? "ok" : "error", message }]);
-      setLogs((current) => [{ level: success ? "info" : "error", message }, ...current]);
+      if (localizationPartial) {
+        message = `Item pack partially completed: localization merge succeeded, but the external localization pack tool failed (exit code ${packStep?.exit_code ?? report.exit_code}). Merged file kept in ${report.output_folder}.${outputHint}`;
+      }
+      setItemPackStatus({
+        status: localizationPartial ? "warning" : success ? "ok" : "error",
+        message,
+      });
+      setValidations([
+        {
+          status: localizationPartial ? "warning" : success ? "ok" : "error",
+          message,
+        },
+      ]);
+      setLogs((current) => [
+        {
+          level: localizationPartial ? "warn" : success ? "info" : "error",
+          message,
+        },
+        ...current,
+      ]);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setItemPackStatus({ status: "error", message });
@@ -3009,8 +4392,10 @@ export default function App() {
   const itemFilePath = getItemWorkspaceFilePath();
   const hasItemPatchesForCurrentFile = filterPatchesReferencingPath(itemPatches, itemFilePath).length > 0;
   const hasAssignmentPatches = itemListPatches.size > 0;
-  const canSaveItem = hasItemPatchesForCurrentFile || hasAssignmentPatches;
-  const hasOpenItemPatches = itemPatches.size > 0 || itemListPatches.size > 0;
+  const hasLocalizationPending = localizationPendingEntries.size > 0;
+  const canSaveItem = hasItemPatchesForCurrentFile || hasAssignmentPatches || hasLocalizationPending;
+  const hasOpenItemPatches =
+    itemPatches.size > 0 || itemListPatches.size > 0 || localizationPendingEntries.size > 0;
   const itemWorkspaceFiles = useMemo(() => files.filter(isItemWorkspaceFile), [files]);
   const entityWorkspaceFiles = useMemo(() => files.filter(isEntityWorkspaceFile), [files]);
   const entitySelectedFile = getSelectedEntityWorkspaceFile();
@@ -3022,6 +4407,18 @@ export default function App() {
     entityDeploadPath != null &&
     filterPatchesReferencingPath(entityDeploadPatches, entityDeploadPath).length > 0;
   const canSaveEntity = hasEntityPatchesForCurrentFile || hasEntityDeploadPatches;
+  const spkSelectedFile = files.find((file) => file.id === spkToolState.selectedFileId) ?? null;
+  const spkFilePath = getSpkWorkspaceSavePath(spkSelectedFile);
+  const spkDeploadPath = getSpkDeploadWorkspacePath(workspaceRoot);
+  const canSaveSpk =
+    hasOpenSpkXmlPatchesForFile(spkXmlPatches, spkFilePath) ||
+    hasOpenSpkDeploadPatchesForFile(spkDeploadPatches, spkDeploadPath);
+  const hasOpenSpkXmlPatchesForExport = hasOpenSpkXmlPatchesForFile(spkXmlPatches, spkFilePath);
+  const pendingSpkXmlPatchCount = filterPatchesReferencingPath(spkXmlPatches, spkFilePath).length;
+  const spkSourceMatchesSelected =
+    spkFilePath != null &&
+    spkWorkspaceSourceSpkPath != null &&
+    spkSourceMatchesWorkspaceXml(spkWorkspaceSourceSpkPath, spkFilePath);
   const hasExistingWeaponsXml = useMemo(
     () =>
       files.some((file) => file.path.replace(/\\/g, "/").endsWith("libraries/Weapons.xml")),
@@ -3032,7 +4429,16 @@ export default function App() {
     !hasOpenItemPatches &&
     itemPackSelectedFilePath != null &&
     (itemPackValidation?.ready ?? false) &&
-    Boolean(appSettings.gibbed_packing_tool_path?.trim());
+    Boolean(appSettings.gibbed_packing_tool_path?.trim()) &&
+    (savedCustomEntries.size === 0 ||
+      (Boolean(appSettings.localization_original_file?.trim()) &&
+        Boolean(appSettings.localization_pack_tool_path?.trim())));
+  const itemPackLocalizationHint =
+    savedCustomEntries.size === 0
+      ? null
+      : !appSettings.localization_pack_tool_path?.trim()
+        ? "Saved custom localization entries require Localization Pack Tool (DRAG&DROP_ANY_ON_ME.bat) in Settings."
+        : "Localization pack uses the drag-and-drop batch file from Settings — not the .exe directly.";
   const entityPackValidation = useMemo(
     () =>
       validateEntityPackContext(
@@ -3074,6 +4480,17 @@ export default function App() {
       itemListPatches={itemListPatches}
       entityPatches={entityPatches}
       entityDeploadPatches={entityDeploadPatches}
+      spkXmlPatches={spkXmlPatches}
+      spkDeploadPatches={spkDeploadPatches}
+      spkWorkspaceSourceSpkPath={spkWorkspaceSourceSpkPath}
+      spkDeploadStatus={spkDeploadStatus}
+      hasOpenSpkXmlPatchesForExport={hasOpenSpkXmlPatchesForExport}
+      pendingSpkXmlPatchCount={pendingSpkXmlPatchCount}
+      spkSourceMatchesSelected={spkSourceMatchesSelected}
+      onSelectSpkWorkspaceSourceSpk={handleSelectSpkWorkspaceSourceSpk}
+      onSpkWorkspaceSourceSpkPathChange={setSpkWorkspaceSourceSpkPath}
+      onConfirmSpkWorkspaceExport={handleSpkWorkspaceExportConfirm}
+      onPreviewSpkSoundDepload={handlePreviewSpkSoundDepload}
       itemAssignmentState={itemAssignmentState}
       canAssignLists={canAssignLists}
       itemHidKey={itemHidKey}
@@ -3099,6 +4516,23 @@ export default function App() {
       settingsDraft={settingsDraft}
       outputFolderDraft={outputFolderDraft}
       itemOriginalsRootDraft={itemOriginalsRootDraft}
+      localizationOriginalFileDraft={localizationOriginalFileDraft}
+      localizationPackToolDraft={localizationPackToolDraft}
+      localizationIdStartDraft={localizationIdStartDraft}
+      enableSpkCoverageToolDraft={enableSpkCoverageToolDraft}
+      showSpkCoverageTool={appSettings.enable_spk_coverage_testing_tool === true}
+      onLocalizationOriginalFileDraftChange={setLocalizationOriginalFileDraft}
+      onLocalizationPackToolDraftChange={setLocalizationPackToolDraft}
+      onLocalizationIdStartDraftChange={setLocalizationIdStartDraft}
+      onEnableSpkCoverageToolDraftChange={setEnableSpkCoverageToolDraft}
+      onBrowseLocalizationOriginalFilePath={browseLocalizationOriginalFilePath}
+      onBrowseLocalizationPackToolPath={browseLocalizationPackToolPath}
+      localizationIndexError={localizationIndexError}
+      customEntriesLoadError={customEntriesLoadError}
+      localizationPendingEntries={localizationPendingEntries}
+      savedCustomEntries={savedCustomEntries}
+      localizationIndex={localizationIndex}
+      onApplyItemLocalizationCustomText={handleApplyItemLocalizationCustomText}
       onItemOriginalsRootDraftChange={setItemOriginalsRootDraft}
       onBrowseItemOriginalsRootPath={browseItemOriginalsRootPath}
       entityLibraryPackToolDraft={entityLibraryPackToolDraft}
@@ -3117,6 +4551,16 @@ export default function App() {
       entitySelectedEntityIndex={entityToolState.selectedEntityIndex}
       entityIsLoadingIndex={entityToolState.isLoadingIndex}
       entityIndexError={entityToolState.indexError}
+      spkSelectedFileId={spkToolState.selectedFileId}
+      spkSelectedObjectIndex={spkToolState.selectedObjectIndex}
+      spkDocument={spkToolState.document}
+      spkIsLoadingIndex={spkToolState.isLoadingIndex}
+      spkIndexError={spkToolState.indexError}
+      onSelectSpkObject={handleSelectSpkObject}
+      onSpkFieldCommit={handleSpkFieldCommit}
+      canSaveSpk={canSaveSpk}
+      onSaveSpkXml={handleSaveSpkXml}
+      onSpkConverterXmlSaved={handleSpkConverterXmlSaved}
       entityWorkspaceFiles={entityWorkspaceFiles}
       onSelectEntity={handleSelectEntity}
       onEntityAttributeCommit={handleEntityAttributeCommit}
@@ -3124,6 +4568,7 @@ export default function App() {
       entityLinkedItemFileName={entityLinkedItemFileName}
       entityLinkedWeaponParamFileName={entityLinkedWeaponParamFileName}
       entityLinkedModelFileName={entityLinkedModelFileName}
+      entityLinkedSpkFileName={entityLinkedSpkFileName}
       entityTemplates={entityTemplates}
       selectedEntityTemplateIds={selectedEntityTemplateIds}
       isEntityTemplatePickerOpen={isEntityTemplatePickerOpen}
@@ -3209,6 +4654,7 @@ export default function App() {
       isValidatingItemPackSources={isValidatingItemPackSources}
       hasOpenItemPatches={hasOpenItemPatches}
       canPackItem={canPackItem}
+      itemPackLocalizationHint={itemPackLocalizationHint}
       itemWorkspaceFiles={itemWorkspaceFiles}
       itemPackSelectedFilePath={itemPackSelectedFilePath}
       onSelectItemPackFile={setItemPackSelectedFilePath}
@@ -3216,22 +4662,9 @@ export default function App() {
       onCloseItemPackPicker={closeItemPackPicker}
       onPackItemLibraries={handlePackItemLibraries}
       onSaveItemXml={handleSaveItemXml}
+      onAppendLog={handleAppendLog}
     />
   );
-}
-
-function remapPatchesForFile(
-  patches: Map<string, TextPatch>,
-  oldFilePath: string,
-  newFilePath: string,
-): Map<string, TextPatch> {
-  const next = new Map<string, TextPatch>();
-  for (const patch of patches.values()) {
-    const remapped =
-      patch.file_path === oldFilePath ? { ...patch, file_path: newFilePath } : patch;
-    next.set(patchKey(remapped.file_path, remapped.value_start, remapped.value_end), remapped);
-  }
-  return next;
 }
 
 function filesWithPendingPatches(

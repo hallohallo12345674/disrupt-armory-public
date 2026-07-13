@@ -119,6 +119,44 @@ pub fn resolve_depload_pack_tool_path(settings: &AppSettings) -> Result<PathBuf,
     Ok(path)
 }
 
+pub fn resolve_localization_original_file(settings: &AppSettings) -> Result<PathBuf, String> {
+    let raw_path = settings
+        .localization_original_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Localization Original File is missing in app settings.".to_string())?;
+
+    let path = PathBuf::from(raw_path);
+    if !path.is_file() {
+        return Err(format!(
+            "The configured localization original file was not found: {}",
+            path.display()
+        ));
+    }
+
+    Ok(path)
+}
+
+pub fn resolve_localization_pack_tool_path(settings: &AppSettings) -> Result<PathBuf, String> {
+    let raw_path = settings
+        .localization_pack_tool_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Localization pack tool is missing in app settings.".to_string())?;
+
+    let path = PathBuf::from(raw_path);
+    if !path.is_file() {
+        return Err(format!(
+            "The configured localization pack tool was not found: {}",
+            path.display()
+        ));
+    }
+
+    Ok(path)
+}
+
 pub fn resolve_pack_output_folder(
     workspace_root: &Path,
     settings: &AppSettings,
@@ -162,8 +200,8 @@ fn settings_file_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 mod tests {
     use super::{
         resolve_depload_pack_tool_path, resolve_entity_library_pack_tool_path,
-        resolve_item_originals_root, resolve_pack_output_folder, resolve_packing_tool_path,
-        DEFAULT_PACK_OUTPUT_DIR_NAME,
+        resolve_item_originals_root, resolve_localization_pack_tool_path,
+        resolve_pack_output_folder, resolve_packing_tool_path, DEFAULT_PACK_OUTPUT_DIR_NAME,
     };
     use crate::models::AppSettings;
     use std::fs;
@@ -279,6 +317,37 @@ mod tests {
 
         let resolved =
             resolve_entity_library_pack_tool_path(&settings).expect("resolve entity tool path");
+
+        assert_eq!(resolved, path);
+    }
+
+    #[test]
+    fn rejects_missing_localization_pack_tool_path() {
+        let error =
+            resolve_localization_pack_tool_path(&AppSettings::default()).expect_err("missing path");
+
+        assert!(error.contains("Localization pack tool"));
+    }
+
+    #[test]
+    fn accepts_existing_localization_pack_tool_path() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "loc-pack-tool-{}-{unique}.exe",
+            std::process::id()
+        ));
+        fs::write(&path, "stub").expect("write stub tool");
+
+        let settings = AppSettings {
+            localization_pack_tool_path: Some(path.to_string_lossy().to_string()),
+            ..AppSettings::default()
+        };
+
+        let resolved =
+            resolve_localization_pack_tool_path(&settings).expect("resolve loc tool path");
 
         assert_eq!(resolved, path);
     }

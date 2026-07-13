@@ -190,4 +190,49 @@ mod tests {
         assert!(saved.contains("Weapon.Pistols.G19.Custom"));
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn save_spk_xml_patch_fails_validation_and_keeps_disk_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "lib-analyse-tool-spk-save-fail-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let source = fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../docs/SPK-XML_Tool/references/0004ea64.spk.xml"),
+        )
+        .expect("read reference SPK XML");
+        let file_path = dir.join("0004ea64.spk.xml");
+        fs::write(&file_path, &source).expect("write temp SPK XML");
+        let file_path = file_path.to_string_lossy().replace('\\', "/");
+
+        let invalid_hex = "0004eaZZ";
+        let value_start = source
+            .find("0004eaa6")
+            .expect("defaultEvent hex in reference XML");
+        let value_end = value_start + "0004eaa6".len();
+
+        let result = save_changes(
+            vec![TextPatch {
+                file_path: file_path.clone(),
+                label: "defaultEvent".to_string(),
+                value_start,
+                value_end,
+                old_text: "0004eaa6".to_string(),
+                new_text: invalid_hex.to_string(),
+            }],
+            Vec::new(),
+        );
+
+        let error = result.expect_err("invalid SPK XML patch should fail save validation");
+        assert!(
+            error.contains("validation failed"),
+            "expected validation error, got: {error}"
+        );
+        let on_disk = fs::read_to_string(&file_path).expect("read unchanged SPK XML");
+        assert_eq!(on_disk, source);
+        assert!(!on_disk.contains(invalid_hex));
+        let _ = fs::remove_dir_all(dir);
+    }
 }

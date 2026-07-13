@@ -1,6 +1,22 @@
 import { useMemo, useState } from "react";
 import { getFieldDisplayValue } from "../patches";
-import type { TextPatch, WorkspaceFile, XmlDocumentIndex, XmlField } from "../types";
+import {
+  buildItemLocalizationFieldRows,
+  buildLocalizationRowLookup,
+  formatResolvedLocalizationText,
+  resolveLocalizationObjectNameFromField,
+  type ItemLocalizationFieldRow,
+  type ItemLocalizationObjectName,
+} from "../itemLocalization";
+import type {
+  CustomLocalizationEntry,
+  LocalizationIndex,
+  LocalizationPendingEntry,
+  TextPatch,
+  WorkspaceFile,
+  XmlDocumentIndex,
+  XmlField,
+} from "../types";
 import {
   buildItemRelevantFieldRows,
   displayKind,
@@ -18,11 +34,47 @@ interface ItemPropertyInspectorProps {
   patches: Map<string, TextPatch>;
   isLoadingIndex: boolean;
   indexError: string | null;
+  localizationIndex: LocalizationIndex | null;
+  localizationIndexError: string | null;
+  customEntriesLoadError: string | null;
+  savedCustomEntries: Map<string, CustomLocalizationEntry>;
+  localizationPendingEntries: Map<string, LocalizationPendingEntry>;
   onFieldChange: (field: XmlField, newValue: string) => void;
   onFieldCommit: (field: XmlField, newValue: string) => void;
   onGenerateArchetypeUuid: () => void;
   onLinkWeaponParam: () => void;
   linkedWeaponParamFileName: string | null;
+  onApplyItemLocalizationCustomText: (
+    objectName: ItemLocalizationObjectName,
+    text: string,
+  ) => void | Promise<void>;
+}
+
+function renderLocalizationBadge(row: ItemLocalizationFieldRow): string | null {
+  switch (row.status) {
+    case "original":
+      return "Original Localization";
+    case "saved":
+      return "Custom Localization";
+    case "pending":
+      return "Unsaved";
+    default:
+      return null;
+  }
+}
+
+function renderLocalizationHint(row: ItemLocalizationFieldRow): string | null {
+  switch (row.status) {
+    case "original":
+      return `Resolved Text: ${formatResolvedLocalizationText(row)}`;
+    case "saved":
+    case "pending":
+      return row.resolvedText ? `Custom Text: ${row.resolvedText}` : null;
+    case "unknown":
+      return "LineId not found";
+    default:
+      return null;
+  }
 }
 
 export function ItemPropertyInspector({
@@ -31,13 +83,22 @@ export function ItemPropertyInspector({
   patches,
   isLoadingIndex,
   indexError,
+  localizationIndex,
+  localizationIndexError,
+  customEntriesLoadError,
+  savedCustomEntries,
+  localizationPendingEntries,
   onFieldChange,
   onFieldCommit,
   onGenerateArchetypeUuid,
   onLinkWeaponParam,
   linkedWeaponParamFileName,
+  onApplyItemLocalizationCustomText,
 }: ItemPropertyInspectorProps) {
   const [filterText, setFilterText] = useState("");
+  const [editingObjectName, setEditingObjectName] = useState<ItemLocalizationObjectName | null>(null);
+  const [draftText, setDraftText] = useState("");
+  const [draftError, setDraftError] = useState<string | null>(null);
   const filePath = selectedFile?.path ?? "";
 
   const missingFields = useMemo(() => {
@@ -46,6 +107,18 @@ export function ItemPropertyInspector({
     }
     return buildItemRelevantFieldRows(document.fields).filter((row) => row.status === "missing");
   }, [document]);
+
+  const localizationRowLookup = useMemo(() => {
+    const rows = buildItemLocalizationFieldRows(
+      document,
+      filePath,
+      patches,
+      localizationIndex,
+      savedCustomEntries,
+      localizationPendingEntries,
+    );
+    return buildLocalizationRowLookup(rows);
+  }, [document, filePath, patches, localizationIndex, savedCustomEntries, localizationPendingEntries]);
 
   const xmlFields = useMemo(() => (document ? nonCurveFields(document.fields) : []), [document]);
   const xmlFieldCount = xmlFields.length;
@@ -66,12 +139,15 @@ export function ItemPropertyInspector({
 
     return xmlFields.filter((field) => {
       const displayValue = filePath ? getFieldDisplayValue(patches, field, filePath) : field.value;
+      const objectName = resolveLocalizationObjectNameFromField(field);
+      const localizationRow = objectName ? localizationRowLookup.get(objectName) : null;
+      const localizationHint = localizationRow ? renderLocalizationHint(localizationRow) : null;
 
-      return [field.name, field.path, field.field_type, displayValue].some((value) =>
-        value.toLowerCase().includes(query),
+      return [field.name, field.path, field.field_type, displayValue, localizationHint ?? ""].some(
+        (value) => value.toLowerCase().includes(query),
       );
     });
-  }, [filePath, patches, xmlFields, filterText]);
+  }, [filePath, patches, xmlFields, filterText, localizationRowLookup]);
 
   function fieldCommitHandlers(field: XmlField) {
     return {
@@ -83,6 +159,92 @@ export function ItemPropertyInspector({
         }
       },
     };
+  }
+
+  function openCustomTextEditor(objectName: ItemLocalizationObjectName, initialText: string) {
+    setEditingObjectName(objectName);
+    setDraftText(initialText);
+    setDraftError(null);
+  }
+
+  function closeCustomTextEditor() {
+    setEditingObjectName(null);
+    setDraftText("");
+    setDraftError(null);
+  }
+
+  async function handleApplyCustomText(objectName: ItemLocalizationObjectName) {
+    if (!draftText.trim()) {
+      setDraftError("Text must not be empty.");
+      return;
+    }
+
+    await onApplyItemLocalizationCustomText(objectName, draftText);
+    closeCustomTextEditor();
+  }
+
+  function renderInlineLocalization(field: XmlField) {
+    const objectName = resolveLocalizationObjectNameFromField(field);
+    if (!objectName) {
+      return null;
+    }
+
+    const row = localizationRowLookup.get(objectName);
+    if (!row || row.status === "missing") {
+      return null;
+    }
+
+    const isEditing = editingObjectName === objectName;
+    const buttonLabel =
+      row.hasPending || row.hasSavedCustom ? "Edit Custom Text" : "Create Custom Text";
+    const initialEditorText =
+      row.status === "pending" || row.status === "saved" ? (row.resolvedText ?? "") : "";
+    const hint = renderLocalizationHint(row);
+    const badge = renderLocalizationBadge(row);
+
+    return (
+      <div className="item-localization-inline">
+        {hint ? <div className="item-localization-hint">{hint}</div> : null}
+        {badge ? <span className="item-localization-badge">{badge}</span> : null}
+        {!isEditing ? (
+          <button
+            type="button"
+            className="item-localization-action"
+            onClick={() => openCustomTextEditor(objectName, initialEditorText)}
+          >
+            {buttonLabel}
+          </button>
+        ) : (
+          <div className="item-localization-editor">
+            <label>
+              <span>Text</span>
+              <input
+                className="filter-input"
+                value={draftText}
+                onChange={(event) => {
+                  setDraftText(event.target.value);
+                  setDraftError(null);
+                }}
+                spellCheck={false}
+              />
+            </label>
+            {draftError ? <div className="item-localization-warning">{draftError}</div> : null}
+            <div className="item-localization-editor-actions">
+              <button type="button" onClick={closeCustomTextEditor}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="item-localization-apply"
+                onClick={() => void handleApplyCustomText(objectName)}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   }
 
   if (!selectedFile) {
@@ -167,6 +329,17 @@ export function ItemPropertyInspector({
             <h3>XML Fields</h3>
           </div>
 
+          {localizationIndexError ? (
+            <div className="item-localization-warning item-localization-global-hint">
+              {localizationIndexError}
+            </div>
+          ) : null}
+          {customEntriesLoadError ? (
+            <div className="item-localization-warning item-localization-global-hint">
+              Custom localization file is invalid: {customEntriesLoadError}
+            </div>
+          ) : null}
+
           <input
             className="filter-input inspector-filter-input"
             placeholder="Filter variables"
@@ -244,6 +417,7 @@ export function ItemPropertyInspector({
                         spellCheck={false}
                       />
                     )}
+                    {renderInlineLocalization(field)}
                     {field.name === "text_archItemArchetype" && !archetypeHashField ? (
                       <span className="item-archetype-field-hint">
                         archItemArchetype (BinHex) is missing — patches are not possible.

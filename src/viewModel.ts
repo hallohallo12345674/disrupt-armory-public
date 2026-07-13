@@ -14,6 +14,9 @@ import type {
   XmlDocumentIndex,
   XmlFileKind,
   XmlField,
+  SpkXmlFieldEntry,
+  SpkXmlObjectFieldIndex,
+  SpkXmlObjectSummary,
 } from "./types";
 import type { EntityAttributeValidationKind } from "./entityHexFormat";
 import { findNextFreeDisEntityId, normalizeSpacedHex } from "./entityHexFormat";
@@ -23,6 +26,7 @@ import {
   findPatchForEntityAttribute,
   getEntityAttributeDisplayValue,
   getFieldDisplayValue,
+  getSpkObjectIndexFromFieldPath,
   pathsReferToSameFile,
   normalizeComparablePath,
   patchesToArray,
@@ -30,6 +34,8 @@ import {
   buildAutoDisEntityIdPatchLabel,
   isAutoDisEntityIdPatch,
 } from "./patches";
+import { validateLocalizationSaveContext } from "./itemLocalization";
+import type { CustomLocalizationEntry, LocalizationPendingEntry } from "./types";
 
 export const ITEM_LIST_STAGING_MARKER = "item_list_staging";
 
@@ -74,6 +80,237 @@ export function isEntityWorkspaceFile(file: WorkspaceFile): boolean {
   return file.kind === "EntityLibrary";
 }
 
+export function isSpkWorkspaceFile(file: WorkspaceFile): boolean {
+  return file.kind === "SpkXml";
+}
+
+export interface SpkInspectorGroup {
+  name: string;
+  fields: SpkXmlFieldEntry[];
+}
+
+const SPK_INSPECTOR_GROUP_ORDER = [
+  "Common Header",
+  "Event Common",
+  "SwitchEventDescriptor",
+  "PlayEventDescriptor",
+  "MultiEventDescriptor",
+  "StopEventDescriptor",
+  "ResourceDescriptor",
+  "SampleResourceDescriptor",
+  "SwitchResourceDescriptor",
+  "Descriptor",
+  "Other",
+] as const;
+
+export function getSpkObjectSummaries(document: XmlDocumentIndex | null): SpkXmlObjectSummary[] {
+  return document?.spk_xml_index?.objects ?? [];
+}
+
+export function getSpkObjectFieldIndex(
+  document: XmlDocumentIndex | null,
+  objectIndex: number | null,
+): SpkXmlObjectFieldIndex | null {
+  if (objectIndex == null || !document?.spk_xml_index?.field_index) {
+    return null;
+  }
+  return (
+    document.spk_xml_index.field_index.objects.find((entry) => entry.index === objectIndex) ?? null
+  );
+}
+
+export function formatSpkObjectLabel(obj: SpkXmlObjectSummary): string {
+  const nested = obj.nested_resource_type ? ` / ${obj.nested_resource_type}` : "";
+  return `${obj.index} — ${obj.recognized_type}${nested} — ${obj.object_id}`;
+}
+
+export function filterSpkInspectorFieldRows(
+  fields: SpkXmlFieldEntry[],
+  searchQuery: string,
+  linkableOnly: boolean,
+): SpkXmlFieldEntry[] {
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  return fields.filter((field) => {
+    if (linkableOnly && !field.is_linkable) {
+      return false;
+    }
+    if (!normalizedQuery) {
+      return true;
+    }
+    return (
+      field.field_name.toLowerCase().includes(normalizedQuery) ||
+      field.field_path.toLowerCase().includes(normalizedQuery) ||
+      field.value.toLowerCase().includes(normalizedQuery) ||
+      field.group.toLowerCase().includes(normalizedQuery)
+    );
+  });
+}
+
+export function buildSpkInspectorGroups(fields: SpkXmlFieldEntry[]): SpkInspectorGroup[] {
+  const grouped = new Map<string, SpkXmlFieldEntry[]>();
+  for (const field of fields) {
+    const bucket = grouped.get(field.group) ?? [];
+    bucket.push(field);
+    grouped.set(field.group, bucket);
+  }
+  const groups: SpkInspectorGroup[] = [];
+  for (const name of SPK_INSPECTOR_GROUP_ORDER) {
+    const bucket = grouped.get(name);
+    if (bucket && bucket.length > 0) {
+      groups.push({ name, fields: bucket });
+      grouped.delete(name);
+    }
+  }
+  for (const [name, bucket] of grouped.entries()) {
+    groups.push({ name, fields: bucket });
+  }
+  return groups;
+}
+
+export function resolveSpkObjectSelectionAfterReload(
+  summaries: SpkXmlObjectSummary[],
+  previousIndex: number | null,
+): number | null {
+  if (previousIndex == null) {
+    return summaries.length > 0 ? summaries[0].index : null;
+  }
+  return summaries.some((entry) => entry.index === previousIndex) ? previousIndex : null;
+}
+
+export function getSpkWorkspaceSavePath(
+  selectedFile: WorkspaceFile | null,
+): string | null {
+  if (!selectedFile || !isSpkWorkspaceFile(selectedFile)) {
+    return null;
+  }
+  return selectedFile.path;
+}
+
+export function hasOpenSpkXmlPatchesForFile(
+  spkXmlPatches: Map<string, TextPatch>,
+  filePath: string | null,
+): boolean {
+  if (!filePath) {
+    return false;
+  }
+  return filterPatchesReferencingPath(spkXmlPatches, filePath).length > 0;
+}
+
+export function extractSpkIdFromFileName(fileName: string): string | null {
+  const lower = fileName.trim().toLowerCase();
+  const base = lower.endsWith(".spk.xml")
+    ? lower.slice(0, -".spk.xml".length)
+    : lower.endsWith(".spk")
+      ? lower.slice(0, -".spk".length)
+      : null;
+  if (!base || base.length !== 8 || !/^[0-9a-f]+$/.test(base)) {
+    return null;
+  }
+  return base.toUpperCase();
+}
+
+export function hexSpkIdToDecimal(hexId: string): string {
+  const normalized = hexId.trim().toLowerCase();
+  const parsed = Number.parseInt(normalized, 16);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error("Invalid SPK hex id");
+  }
+  return String(parsed);
+}
+
+export function findSpkObjectIdFields(
+  document: XmlDocumentIndex | null,
+  objectIndex: number,
+): { descriptor: SpkXmlFieldEntry | null; container: SpkXmlFieldEntry | null } {
+  const objectFields = getSpkObjectFieldIndex(document, objectIndex)?.fields ?? [];
+  return {
+    descriptor:
+      objectFields.find((field) => field.field_path.endsWith(".Id.descriptor")) ?? null,
+    container:
+      objectFields.find((field) => field.field_path.endsWith(".Id.container_object")) ?? null,
+  };
+}
+
+export function spkObjectIdMatchesFileName(
+  objectId: string,
+  fileName: string,
+): boolean {
+  const fileId = extractSpkIdFromFileName(fileName);
+  if (!fileId) {
+    return false;
+  }
+  return objectId.trim().toLowerCase() === fileId.toLowerCase();
+}
+
+export function resolvePendingSpkDescriptorRenameId(
+  patches: Map<string, TextPatch>,
+  filePath: string,
+  fileName: string,
+  document: XmlDocumentIndex | null,
+): string | null {
+  const currentFileId = extractSpkIdFromFileName(fileName);
+  if (!currentFileId) {
+    return null;
+  }
+
+  for (const patch of patches.values()) {
+    if (!pathsReferToSameFile(patch.file_path, filePath)) {
+      continue;
+    }
+    if (!patch.label.includes(".Id.descriptor")) {
+      continue;
+    }
+    const objectIndex = getSpkObjectIndexFromFieldPath(patch.label);
+    if (objectIndex == null) {
+      continue;
+    }
+    const objectSummary = getSpkObjectSummaries(document).find((entry) => entry.index === objectIndex);
+    if (!objectSummary || !spkObjectIdMatchesFileName(objectSummary.object_id, fileName)) {
+      continue;
+    }
+    const newId = patch.new_text.trim().toLowerCase();
+    if (newId.length !== 8 || !/^[0-9a-f]+$/.test(newId)) {
+      return null;
+    }
+    if (newId === currentFileId.toLowerCase()) {
+      return null;
+    }
+    return newId;
+  }
+
+  return null;
+}
+
+export function spkSourceMatchesWorkspaceXml(sourceSpkPath: string, xmlPath: string): boolean {
+  const sourceId = extractSpkIdFromFileName(sourceSpkPath.split(/[/\\]/).pop() ?? "");
+  const xmlId = extractSpkIdFromFileName(xmlPath.split(/[/\\]/).pop() ?? "");
+  return sourceId != null && xmlId != null && sourceId === xmlId;
+}
+
+export function getSpkDeploadWorkspacePath(workspaceRoot: string | null): string | null {
+  return getEntityDepLoadWorkspacePath(workspaceRoot);
+}
+
+export function hasOpenSpkDeploadPatchesForFile(
+  spkDeploadPatches: Map<string, TextPatch>,
+  deplogPath: string | null,
+): boolean {
+  if (!deplogPath) {
+    return false;
+  }
+  return filterPatchesReferencingPath(spkDeploadPatches, deplogPath).length > 0;
+}
+
+export function hasOpenEntityDeploadPatchesForFile(
+  entityDeploadPatches: Map<string, TextPatch>,
+  deplogPath: string | null,
+): boolean {
+  if (!deplogPath) {
+    return false;
+  }
+  return filterPatchesReferencingPath(entityDeploadPatches, deplogPath).length > 0;
+}
+
 export function formatEntityAttribute(span: EntityAttributeSpan | null | undefined): string {
   return span?.value?.trim() ? span.value : "—";
 }
@@ -115,7 +352,8 @@ export type EntityLinkSourceKind =
   | "item_hidKey"
   | "weapon_param_hidKey"
   | "weapon_param_itemsBulletItem"
-  | "model_file";
+  | "model_file"
+  | "spk_file";
 
 export const ENTITY_LINK_BUTTON_LABELS: Record<EntityLinkSourceKind, string> = {
   item_archItemArchetype: "Link from Item archItemArchetype",
@@ -123,7 +361,27 @@ export const ENTITY_LINK_BUTTON_LABELS: Record<EntityLinkSourceKind, string> = {
   weapon_param_hidKey: "Link from Weapon Parameter hidKey",
   weapon_param_itemsBulletItem: "Link from Weapon Parameter itemsBulletItem",
   model_file: "Link from Model File",
+  spk_file: "Link SPK",
 };
+
+/** Sound-ID attributes in EntityLibrary that reference SPK files (4-byte AA BB CC DD). */
+export const ENTITY_SOUND_SPK_ID_ATTRIBUTE_NAMES: ReadonlySet<string> = new Set([
+  "sndFireSound",
+  "sndFireAutomaticModeStartSound",
+  "sndFireAutomaticModeStopSound",
+  "sndFireBulletAdrenalineSound",
+  "sndFireNoAmmoSound",
+  "sndLaserLoopStartSoundId",
+  "sndLaserLoopStopSoundId",
+  "sndOnReloadCurvePushedSound",
+  "sndPickupSound",
+  "sndPressTriggerSound",
+  "sndReloadSound",
+]);
+
+export function isEntitySoundSpkIdAttribute(attrName: string): boolean {
+  return ENTITY_SOUND_SPK_ID_ATTRIBUTE_NAMES.has(attrName);
+}
 
 export const ENTITY_LINK_SOURCE_FIELD_NAMES: Partial<Record<EntityLinkSourceKind, string>> = {
   item_archItemArchetype: "archItemArchetype",
@@ -142,6 +400,12 @@ export function isModelFileEntityLinkSource(
   linkSource: EntityLinkSourceKind,
 ): linkSource is "model_file" {
   return linkSource === "model_file";
+}
+
+export function isSpkFileEntityLinkSource(
+  linkSource: EntityLinkSourceKind,
+): linkSource is "spk_file" {
+  return linkSource === "spk_file";
 }
 
 const PLACEHOLDER_FILE_MODEL = "FF FF FF FF";
@@ -342,7 +606,7 @@ export function validationKindForEntityAttribute(
   if (attrName === "disEntityId") {
     return "spaced_u16";
   }
-  if (ENTITY_SPACED_U32_ATTR_NAMES.has(attrName)) {
+  if (ENTITY_SPACED_U32_ATTR_NAMES.has(attrName) || isEntitySoundSpkIdAttribute(attrName)) {
     return "spaced_u32";
   }
   return "text";
@@ -352,6 +616,9 @@ export function linkSourceForEntityAttribute(
   attrName: string,
   tagName: string,
 ): EntityLinkSourceKind | undefined {
+  if (isEntitySoundSpkIdAttribute(attrName)) {
+    return "spk_file";
+  }
   if (attrName === "UID") {
     return "item_archItemArchetype";
   }
@@ -526,6 +793,8 @@ export function displayKind(kind: XmlFileKind): string {
       return "Weapon Item";
     case "EntityLibrary":
       return "Entity Library";
+    case "SpkXml":
+      return "SPK XML";
     case "UnknownXml":
       return "Unknown XML";
     default:
@@ -733,7 +1002,17 @@ const SYNCABLE_DEPLOAD_ATTRIBUTE_NAMES = new Set([
 ]);
 
 export function isSyncableDeploadAttribute(attrName: string): boolean {
-  return SYNCABLE_DEPLOAD_ATTRIBUTE_NAMES.has(attrName);
+  return (
+    SYNCABLE_DEPLOAD_ATTRIBUTE_NAMES.has(attrName) || isEntitySoundSpkIdAttribute(attrName)
+  );
+}
+
+export function buildOpenSpkDeploadPatchesBlockMessage(): string {
+  return "Open SPK Depload patches must be saved via Save SPK XML before syncing Entity sound redirects.";
+}
+
+export function buildOpenEntityDeploadPatchesBlockMessage(): string {
+  return "Open Entity Depload patches must be saved via Save Entity Library XML before saving SPK Depload changes.";
 }
 
 export interface EntityPatchSyncContext {
@@ -1055,6 +1334,58 @@ export function isPathUnderWorkspaceRoot(filePath: string, workspaceRoot: string
   return normalizedFile === normalizedRoot || normalizedFile.startsWith(`${normalizedRoot}/`);
 }
 
+export function collectWorkspacePatchPathsWithMissingSources(
+  workspaceRoot: string | null,
+  workspaceFiles: WorkspaceFile[],
+  patchMaps: Map<string, TextPatch>[],
+): string[] {
+  if (!workspaceRoot) {
+    return [];
+  }
+  const listedPaths = new Set(
+    workspaceFiles.map((file) => normalizeComparablePath(file.path).toLowerCase()),
+  );
+  const missing = new Set<string>();
+  for (const map of patchMaps) {
+    for (const patch of map.values()) {
+      if (!isPathUnderWorkspaceRoot(patch.file_path, workspaceRoot)) {
+        continue;
+      }
+      const normalized = normalizeComparablePath(patch.file_path).toLowerCase();
+      if (!listedPaths.has(normalized)) {
+        missing.add(patch.file_path);
+      }
+    }
+  }
+  return Array.from(missing);
+}
+
+export function remapSelectionPathForRenames(
+  path: string | null,
+  renameHints: { old_path: string; new_path: string }[],
+): string | null {
+  if (!path) {
+    return null;
+  }
+  let current = path;
+  for (const hint of renameHints) {
+    if (pathsReferToSameFile(current, hint.old_path)) {
+      current = hint.new_path;
+    }
+  }
+  return current;
+}
+
+export function resolveWorkspaceFileIdByPath(
+  workspaceFiles: WorkspaceFile[],
+  filePath: string | null | undefined,
+): string | null {
+  if (!filePath) {
+    return null;
+  }
+  return workspaceFiles.find((file) => pathsReferToSameFile(file.path, filePath))?.id ?? null;
+}
+
 export function isItemFileInActiveWorkspace(
   selectedFile: WorkspaceFile,
   filePath: string,
@@ -1079,6 +1410,7 @@ export function isValidArchetypeUuid(value: string): boolean {
 
 export interface ValidateItemSaveOptions {
   includeAssignment: boolean;
+  includeLocalization?: boolean;
 }
 
 export interface ItemSaveValidationResult {
@@ -1095,6 +1427,9 @@ export function validateItemSaveContext(
   itemListPatches: Map<string, TextPatch>,
   assignmentState: ItemAssignmentState,
   options: ValidateItemSaveOptions,
+  savedCustomEntries: Map<string, CustomLocalizationEntry> = new Map(),
+  localizationPendingEntries: Map<string, LocalizationPendingEntry> = new Map(),
+  customEntriesLoadError: string | null = null,
 ): ItemSaveValidationResult {
   const errors: string[] = [];
 
@@ -1214,6 +1549,21 @@ export function validateItemSaveContext(
     if (itemListPatches.size === 0) {
       errors.push("No category/shop assignment patches prepared.");
     }
+  }
+
+  if (options.includeLocalization) {
+    if (customEntriesLoadError) {
+      errors.push(`Custom localization file is invalid: ${customEntriesLoadError}`);
+    }
+    errors.push(
+      ...validateLocalizationSaveContext(
+        document,
+        getItemWorkspaceSavePath(selectedFile, workspaceFiles) ?? selectedFile?.path ?? "",
+        itemPatches,
+        savedCustomEntries,
+        localizationPendingEntries,
+      ),
+    );
   }
 
   return { ok: errors.length === 0, errors };
